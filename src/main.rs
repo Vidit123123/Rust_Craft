@@ -27,7 +27,7 @@ use mobs::Mobs;
 use player::Player;
 use ui::{
     MAX_UI_INDICES, MAX_UI_VERTS, PauseAction, RECIPE_PAGE_SIZE, UiBatch, craft_inv_layout,
-    draw_crafting_inventory, draw_crosshair, draw_hearts, draw_hunger, draw_hotbar, draw_pause_menu,
+    chest_storage_layout, draw_chest_storage, draw_crafting_inventory, draw_crosshair, draw_hearts, draw_hunger, draw_hotbar, draw_pause_menu,
     filtered_recipe_indices, pause_menu_buttons,
 };
 use world::{CHUNK_SIZE, SUBCHUNK_SIZE, SUBCHUNKS_PER_COL, World};
@@ -357,6 +357,7 @@ impl Frustum {
 enum OverlayMode {
     None,
     Inventory,
+    Chest,
     PauseMenu,
 }
 
@@ -395,6 +396,8 @@ struct RustCraft {
     menu_screen: MenuScreen,
 
     inventory: Inventory,
+    chest_inventory: Inventory,
+    open_chest: Option<(i32, i32, i32)>,
     cursor: Option<Stack>,
     miner: Miner,
     selected_slot: usize,
@@ -751,6 +754,8 @@ impl RustCraft {
             active_world_slot: None,
             menu_screen: MenuScreen::Title,
             inventory: Inventory::default(),
+            chest_inventory: Inventory::default(),
+            open_chest: None,
             cursor: None,
             miner: Miner::default(),
             selected_slot: 0,
@@ -984,28 +989,47 @@ impl RustCraft {
         self.set_mouse_captured(true);
     }
 
+    fn chest_save_path(&self, x: i32, y: i32, z: i32) -> PathBuf {
+        self.active_world_dir.join("chests").join(format!("{x}_{y}_{z}.bin"))
+    }
+
+    fn open_chest_storage(&mut self, x: i32, y: i32, z: i32) {
+        let path = self.chest_save_path(x, y, z);
+        self.chest_inventory = Inventory::load(&path).unwrap_or_else(|| {
+            let mut contents = Inventory::default();
+            for (item, count) in tribute_loot(x, y, z) {
+                contents.add(item, count);
+            }
+            contents
+        });
+        self.open_chest = Some((x, y, z));
+        self.overlay = OverlayMode::Chest;
+        self.set_mouse_captured(false);
+    }
+
+    fn close_chest_storage(&mut self) {
+        if let Some((item, count)) = self.cursor.take() {
+            let left = self.inventory.add(item, count);
+            if left > 0 { self.chest_inventory.add(item, left); }
+        }
+        if let Some((x, y, z)) = self.open_chest.take() {
+            let path = self.chest_save_path(x, y, z);
+            if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+            self.chest_inventory.save(&path);
+        }
+        self.overlay = OverlayMode::None;
+        self.set_mouse_captured(true);
+    }
+
     fn place_action(&mut self) {
         let eye = self.player.eye_position();
         let hit = self.world.raycast(eye, self.player.get_direction());
-        // Right-click a tribute chest collects its one-time loot; a Crafting Table opens 3x3 crafting.
+        // Right-click opens a persistent storage container; contents stay in the chest.
         if let Some(h) = &hit {
             if h.hit_block == block::BlockId::Chest && !self.player.sneak_held {
                 self.rmb_held = false;
                 let (x, y, z) = h.block;
-                let loot = tribute_loot(x, y, z);
-                let mut preview = self.inventory.clone();
-                let mut total = 0u16;
-                for (item, count) in loot {
-                    if preview.add(item, count) > 0 {
-                        self.status_toast = Some(("Inventory full - make room before opening the tribute chest".into(), 2.5));
-                        return;
-                    }
-                    total = total.saturating_add(count);
-                }
-                self.inventory = preview;
-                self.world.set_block(x, y, z, block::BlockId::Air);
-                self.remesh_after_edit(x, y, z);
-                self.status_toast = Some((format!("Tribute chest opened: {total} items collected!"), 3.0));
+                self.open_chest_storage(x, y, z);
                 return;
             }
             if h.hit_block == block::BlockId::CraftingTable && !self.player.sneak_held {
@@ -1096,6 +1120,11 @@ impl RustCraft {
     fn save_all(&mut self) -> usize {
         if self.active_world_slot.is_none() { return 0; }
         self.inventory.save(&self.active_world_dir.join("inventory.bin"));
+        if let Some((x, y, z)) = self.open_chest {
+            let path = self.chest_save_path(x, y, z);
+            if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+            self.chest_inventory.save(&path);
+        }
         let hunger_path = self.active_world_dir.join("hunger.bin");
         if let Some(parent) = hunger_path.parent() { let _ = std::fs::create_dir_all(parent); }
         let _ = std::fs::write(&hunger_path, self.hunger.to_le_bytes());
@@ -1145,6 +1174,8 @@ impl RustCraft {
         self.player = Player::new(vec3(spawn_x, spawn_y, spawn_z));
         self.spawn_pos = vec3(spawn_x, spawn_y, spawn_z);
         self.inventory = Inventory::load(&save_dir.join("inventory.bin")).unwrap_or_default();
+        self.chest_inventory = Inventory::default();
+        self.open_chest = None;
         self.hunger = load_hunger(&save_dir.join("hunger.bin"));
         self.hunger_timer = 0.0;
         self.health = 20.0;
@@ -1766,6 +1797,12 @@ impl EventHandler for RustCraft {
                     self.recipe_page,
                 );
             }
+            OverlayMode::Chest => {
+                draw_chest_storage(
+                    &mut self.ui_batch, sw, sh, self.mouse_x, self.mouse_y,
+                    &self.chest_inventory, &self.inventory, &self.cursor,
+                );
+            }
             OverlayMode::PauseMenu => {
                 let time_lbl = self.time_label();
                 draw_pause_menu(
@@ -1818,6 +1855,7 @@ impl EventHandler for RustCraft {
                             self.set_mouse_captured(false);
                         }
                         OverlayMode::Inventory => self.close_inventory(),
+                        OverlayMode::Chest => self.close_chest_storage(),
                         OverlayMode::PauseMenu => self.close_overlay(),
                     }
                     return;
@@ -1836,6 +1874,7 @@ impl EventHandler for RustCraft {
                     match self.overlay {
                         OverlayMode::None => self.open_crafting(false, true),
                         OverlayMode::Inventory => self.close_inventory(),
+                        OverlayMode::Chest => self.close_chest_storage(),
                         OverlayMode::PauseMenu => {}
                     }
                     return;
@@ -1982,6 +2021,25 @@ impl EventHandler for RustCraft {
                     if back.contains(x, y) { self.menu_screen = MenuScreen::PlayOptions; }
                 }
                 MenuScreen::InGame => {}
+            }
+            return;
+        }
+
+        if self.overlay == OverlayMode::Chest {
+            let right = button == MouseButton::Right;
+            if button != MouseButton::Left && !right { return; }
+            let (panel, chest_slots, player_slots) = chest_storage_layout(sw, sh);
+            if !panel.contains(x, y) {
+                if !right { self.close_chest_storage(); }
+                return;
+            }
+            if let Some(i) = chest_slots.iter().position(|r| r.contains(x, y)) {
+                self.chest_inventory.click_slot(i, right, &mut self.cursor);
+                return;
+            }
+            if let Some(i) = player_slots.iter().position(|r| r.contains(x, y)) {
+                self.inventory.click_slot(i, right, &mut self.cursor);
+                return;
             }
             return;
         }
