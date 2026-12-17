@@ -28,7 +28,6 @@ pub struct Player {
     pub sensitivity: f32,
 
     pub grounded: bool,
-    pub flying: bool,
     pub in_water: bool,
     pub eyes_in_water: bool,
 
