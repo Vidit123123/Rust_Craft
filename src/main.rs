@@ -773,8 +773,9 @@ impl RustCraft {
             shift_held: false,
         };
 
-        // Mesh initial spawn chunks immediately so first frame shows terrain.
-        game.rebuild_dirty_subchunks(usize::MAX);
+        // The title screen keeps the cursor visible; world meshes are built after a world is selected.
+        window::set_cursor_grab(false);
+        window::show_mouse(true);
         game
     }
 
