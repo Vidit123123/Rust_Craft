@@ -661,7 +661,7 @@ impl RustCraft {
             images: vec![atlas],
         };
 
-        // Mob pipeline: PNG-textured, per-face-shaded boxes (one shared unit-cube mesh + 160x128 PNG atlas).
+        // Mob pipeline: PNG-textured, per-face-shaded boxes (one shared unit-cube mesh + 320x256 PNG atlas).
         let mob_atlas = mobs::create_mob_atlas_texture(ctx.as_mut());
         let mob_shader = ctx
             .new_shader(
