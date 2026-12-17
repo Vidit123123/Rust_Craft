@@ -1,7 +1,7 @@
 //! Deterministic structure generation for newly generated terrain columns.
 //!
 //! Hut candidates are selected from deterministic 50-chunk regions. Each region
-//! gets one 1..=100 roll; only a roll of exactly 56 permits a hut. Coordinate
+//! gets one 1..=100 roll; rolls 1 through 90 permit a hut. Coordinate
 //! hashes keep generation independent of chunk load order.
 
 use crate::block::BlockId;
@@ -13,14 +13,14 @@ const HUT_RADIUS: i32 = 4;
 const HUT_CELL_SIZE_X: i32 = 160; // 10 chunks.
 const HUT_CELL_SIZE_Z: i32 = 80;  // 5 chunks: 50 chunks per region.
 const STRUCTURE_SEED: u32 = WORLD_SEED ^ 0x5A71_2C39;
-const HUT_ROLL: u32 = 56; // Exactly random(1, 100) == 56.
+const HUT_CHANCE_PERCENT: u32 = 90; // 90% chance per 50-chunk region.
 const SITE_ATTEMPTS: u32 = 8;
 
 /// Adds deterministic abandoned huts to a newly generated chunk column.
 ///
 /// Each 160x80-block region contains 50 chunks and receives one deterministic
-/// roll from 1..=100. A hut is considered only when that roll is exactly 56
-/// (about one eligible region per 100 regions), then suitable terrain is tested.
+/// roll from 1..=100. A hut is considered when the roll is at most 90
+/// (90% chance per region), then suitable terrain is tested.
 pub fn generate_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
     let base_x = cx * 16;
     let base_z = cz * 16;
@@ -34,7 +34,7 @@ pub fn generate_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
         for cell_x in min_cell_x..=max_cell_x {
             let cell_hash = hash2i(cell_x, cell_z, STRUCTURE_SEED);
             let roll = cell_hash % 100 + 1;
-            if roll != HUT_ROLL {
+            if roll > HUT_CHANCE_PERCENT {
                 continue;
             }
 
