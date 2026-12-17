@@ -247,6 +247,35 @@ pub fn draw_hearts(ui: &mut UiBatch, sw: f32, sh: f32, health: f32) {
 // MINECRAFT STYLE INTEGRATED INVENTORY + 2x2 / 3x3 GRID + RECIPE BOOK
 // ============================================================
 
+
+pub fn draw_hunger(ui: &mut UiBatch, sw: f32, sh: f32, hunger: f32) {
+    const FOOD: [&str; 6] = [
+        "0011100",
+        "0111110",
+        "1111111",
+        "0111110",
+        "0011100",
+        "0001000",
+    ];
+    let cell = 2.0;
+    let slot_size = 44.0;
+    let total_w = 9.0 * slot_size + 8.0 * 4.0;
+    let start_x = ((sw - total_w) * 0.5).round();
+    let y = sh - slot_size - 16.0 - 44.0;
+    for i in 0..10 {
+        let points = hunger - (i as f32) * 2.0;
+        let x0 = start_x + total_w - 17.0 * (i as f32 + 1.0);
+        for (ry, row) in FOOD.iter().enumerate() {
+            for (rx, ch) in row.bytes().enumerate() {
+                if ch != b'1' { continue; }
+                let filled = points >= 2.0 || (points >= 1.0 && rx <= 3);
+                let col = if filled { [192, 112, 48, 255] } else { [62, 42, 28, 220] };
+                ui.rect(x0 + rx as f32 * cell, y + ry as f32 * cell, cell, cell, col);
+            }
+        }
+    }
+}
+
 pub struct CraftInvLayout {
     pub main_panel: UiRect,
     pub book_panel: Option<UiRect>,
@@ -254,6 +283,7 @@ pub struct CraftInvLayout {
     pub grid_slots: Vec<UiRect>,
     pub output_slot: UiRect,
     pub inv_slots: Vec<UiRect>,
+    pub armor_slots: Vec<UiRect>,
     pub book_toggle_btn: UiRect,
     pub clear_grid_btn: UiRect,
     pub filter_btn: Option<UiRect>,
@@ -285,7 +315,7 @@ pub fn craft_inv_layout(
 
     let inv_w = 9.0 * cell + 8.0 * gap;
     let main_w = inv_w + 36.0;
-    let top_h = if grid_side == 3 { 166.0 } else { 126.0 };
+    let top_h = 166.0;
     let inv_h = 3.0 * (cell + gap) + 12.0 + cell;
     let main_h = 38.0 + top_h + 14.0 + inv_h + 32.0;
 
@@ -297,7 +327,7 @@ pub fn craft_inv_layout(
     let py = ((sh - main_h) * 0.5).round().max(8.0);
     let main_x = if show_book { start_x + book_w + book_gap } else { start_x };
 
-    let grid_x = main_x + 48.0;
+    let grid_x = main_x + 58.0;
     let grid_y = py + 44.0 + if grid_side == 2 { 16.0 } else { 8.0 };
 
     let mut grid_slots = Vec::with_capacity(grid_side * grid_side);
@@ -351,6 +381,13 @@ pub fn craft_inv_layout(
         });
     }
 
+    let armor_slots = (0..4).map(|i| UiRect {
+        x: main_x + 12.0,
+        y: py + 48.0 + i as f32 * 38.0,
+        w: 32.0,
+        h: 32.0,
+    }).collect();
+
     let mut book_panel = None;
     let mut filter_btn = None;
     let mut prev_page_btn = None;
@@ -396,6 +433,7 @@ pub fn craft_inv_layout(
         grid_slots,
         output_slot,
         inv_slots,
+        armor_slots,
         book_toggle_btn,
         clear_grid_btn,
         filter_btn,
@@ -438,6 +476,7 @@ pub fn draw_crafting_inventory(
     mx: f32,
     my: f32,
     inv: &Inventory,
+    armor: &[Option<crate::block::BlockId>; 4],
     grid: &[Option<Stack>; 9],
     output: Option<Stack>,
     cursor: &Option<Stack>,
@@ -500,6 +539,20 @@ pub fn draw_crafting_inventory(
         ui.rect_outline(btn.x, btn.y, btn.w, btn.h, 1.5, [120, 134, 156, 220]);
         let lw = text_pixel_width(label, 1.4);
         ui.text_shadow(btn.x + (btn.w - lw) * 0.5, btn.y + 8.0, 1.4, label, [240, 244, 250, 255]);
+    }
+
+    // Equipped armor column.
+    ui.text_shadow(p.x + 8.0, p.y + 30.0, 1.15, "ARMOR", [215, 224, 238, 255]);
+    for (i, rect) in layout.armor_slots.iter().enumerate() {
+        let stack = armor[i].map(|b| (b, 1));
+        let hov = rect.contains(mx, my);
+        draw_item_slot(ui, rect, stack, hov, false);
+        if hov {
+            hovered_name = Some(match armor[i] {
+                Some(b) => format!("{} (equipped)", b.name()),
+                None => ["Helmet slot", "Chestplate slot", "Leggings slot", "Boots slot"][i].to_string(),
+            });
+        }
     }
 
     // Inventory slots
