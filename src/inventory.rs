@@ -204,7 +204,7 @@ impl Inventory {
                 break;
             }
             if self.slots[dst].is_none() {
-                let add = count.min(MAX_STACK);
+                let add = count.min(max_stack);
                 self.slots[dst] = Some((block, add));
                 count -= add;
             }
