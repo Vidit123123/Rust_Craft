@@ -1662,9 +1662,9 @@ mod tests {
         for &kind in &ALL_MOBS {
             let path = Path::new("assets/textures/mobs").join(format!("{}.png", kind.slug()));
             let px = build_mob_skin_png(kind);
-            write_rgba_png(&path, MOB_SKIN_SIZE as u32, MOB_SKIN_SIZE as u32, &px).expect("write mob png");
+            write_rgba_png(&path, SOURCE_MOB_SKIN_SIZE as u32, SOURCE_MOB_SKIN_SIZE as u32, &px).expect("write mob png");
             let (w, h, read_px) = read_rgba_png(&path).expect("read mob png");
-            assert_eq!((w, h), (32, 32));
+            assert_eq!((w, h), (SOURCE_MOB_SKIN_SIZE as u32, SOURCE_MOB_SKIN_SIZE as u32));
             assert_eq!(read_px, px);
         }
     }
