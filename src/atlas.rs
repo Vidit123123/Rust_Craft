@@ -655,16 +655,34 @@ fn generate_block_tiles(atlas: &mut [u8]) {
     fill_noisy_tile(atlas, 109, [218, 114, 114], 10, 255, 609);
     fill_noisy_tile(atlas, 110, [156, 94, 62], 10, 255, 610);
 
-    // 111: Tribute chest icon/block.
-    for y in 3..14 {
-        for x in 2..14 {
-            let edge = x == 2 || x == 13 || y == 3 || y == 13;
-            let band = y == 7 || y == 8;
-            let col = if edge { [78, 48, 24, 255] } else if band { [224, 174, 72, 255] } else { [142, 88, 42, 255] };
+    // 111: Fully opaque tribute chest block/icon. Fill the entire tile first:
+    // the previous sparse drawing left transparent pixels, making the chest see-through.
+    for y in 0..16 {
+        for x in 0..16 {
+            let grain = ((x * 7 + y * 11 + x * y) % 9) as u8;
+            let base = [112u8.saturating_add(grain), 66u8.saturating_add(grain / 2), 32u8.saturating_add(grain / 3), 255];
+            set_tile_pixel(atlas, 111, x, y, base);
+        }
+    }
+    // Dark outer frame and solid wooden panels.
+    for y in 1..15 {
+        for x in 1..15 {
+            let edge = x == 1 || x == 14 || y == 1 || y == 14;
+            let seam = y == 7 || y == 8;
+            let col = if edge { [55, 34, 20, 255] }
+                else if seam { [42, 28, 18, 255] }
+                else if (x + y) % 5 == 0 { [151, 91, 43, 255] }
+                else { [128, 76, 36, 255] };
             set_tile_pixel(atlas, 111, x, y, col);
         }
     }
-    for y in 7..10 { for x in 7..10 { set_tile_pixel(atlas, 111, x, y, [238, 204, 104, 255]); } }
+    // Bright latch centered on the front.
+    for y in 6..11 {
+        for x in 7..10 {
+            set_tile_pixel(atlas, 111, x, y, [224, 174, 72, 255]);
+        }
+    }
+    set_tile_pixel(atlas, 111, 8, 8, [250, 218, 120, 255]);
 
     // 112..115 leather armor, 116..119 iron armor, 120..123 diamond armor.
     let armor_colors = [
