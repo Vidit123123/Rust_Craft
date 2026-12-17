@@ -953,6 +953,42 @@ pub fn cube_mesh() -> (Vec<MobVertex>, Vec<u16>) {
     (verts, idx)
 }
 
+
+/// Head cube with a different 16x16 skin quadrant on each direction.
+/// +Z is the face; -Z is the back; X sides use the side quadrant;
+/// top and bottom use the accent/underside quadrant.
+pub fn head_cube_mesh() -> (Vec<MobVertex>, Vec<u16>) {
+    let faces: [([f32; 3], [f32; 3], [f32; 3], f32, u8); 6] = [
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0, 3),
+        ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.55, 3),
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 0.72, 2),
+        ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.72, 2),
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.88, 0),
+        ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 0.82, 1),
+    ];
+    let mut verts = Vec::with_capacity(24);
+    let mut idx = Vec::with_capacity(36);
+    for (n, u, v, shade, quadrant) in faces {
+        let base = verts.len() as u16;
+        let qx = (quadrant % 2) as f32 * 0.5;
+        let qy = (quadrant / 2) as f32 * 0.5;
+        for (a, b) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let (ca, cb) = (a - 0.5, b - 0.5);
+            verts.push(MobVertex {
+                pos: [
+                    n[0] * 0.5 + u[0] * ca + v[0] * cb,
+                    n[1] * 0.5 + u[1] * ca + v[1] * cb,
+                    n[2] * 0.5 + u[2] * ca + v[2] * cb,
+                ],
+                uv: [qx + a * 0.5, 1.0 - (qy + b * 0.5)],
+                shade,
+            });
+        }
+        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (verts, idx)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LimbAnim {
     Static,
@@ -1109,6 +1145,20 @@ pub fn part_uv_rect(kind: MobKind, quadrant: u8) -> [f32; 4] {
     let x0 = (col * MOB_SKIN_SIZE + qx * 16) as f32 + 0.15;
     let y0 = (row * MOB_SKIN_SIZE + qy * 16) as f32 + 0.15;
     let sz = 15.7;
+    [x0 / atlas_w, y0 / atlas_h, sz / atlas_w, sz / atlas_h]
+}
+
+
+/// UV rectangle for the complete 32x32 skin tile, used by the six-sided head mesh.
+pub fn head_uv_rect(kind: MobKind) -> [f32; 4] {
+    let idx = kind as usize;
+    let col = idx % MOB_ATLAS_COLS;
+    let row = idx / MOB_ATLAS_COLS;
+    let atlas_w = (MOB_ATLAS_COLS * MOB_SKIN_SIZE) as f32;
+    let atlas_h = (MOB_ATLAS_ROWS * MOB_SKIN_SIZE) as f32;
+    let x0 = (col * MOB_SKIN_SIZE) as f32 + 0.15;
+    let y0 = (row * MOB_SKIN_SIZE) as f32 + 0.15;
+    let sz = MOB_SKIN_SIZE as f32 - 0.3;
     [x0 / atlas_w, y0 / atlas_h, sz / atlas_w, sz / atlas_h]
 }
 
