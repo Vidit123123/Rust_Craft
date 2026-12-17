@@ -120,6 +120,7 @@ pub enum BlockId {
     DiamondChestplate = 115,
     DiamondLeggings = 116,
     DiamondBoots = 117,
+    Bed = 118,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -254,6 +255,7 @@ impl BlockId {
             115 => Self::DiamondChestplate,
             116 => Self::DiamondLeggings,
             117 => Self::DiamondBoots,
+            118 => Self::Bed,
             _ => Self::Air,
         }
     }
@@ -655,6 +657,7 @@ impl BlockId {
             Self::DiamondChestplate => 121,
             Self::DiamondLeggings => 122,
             Self::DiamondBoots => 123,
+            Self::Bed => 124,
         }
     }
 
@@ -818,6 +821,7 @@ impl BlockId {
             Self::DiamondChestplate => "Diamond Chestplate",
             Self::DiamondLeggings => "Diamond Leggings",
             Self::DiamondBoots => "Diamond Boots",
+            Self::Bed => "Bed",
         }
     }
 }
