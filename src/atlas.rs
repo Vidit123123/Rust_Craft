@@ -966,6 +966,35 @@ fn generate_font_tiles(atlas: &mut [u8]) {
     }
 }
 
+/// Upscales an existing 256x256 atlas without changing its artwork.
+/// This keeps locally customized block and item textures when migrating to 32px tiles.
+fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
+    let mut upgraded = vec![0u8; ATLAS_SIZE * ATLAS_SIZE * 4];
+    const LEGACY_SIZE: usize = 256;
+
+    for y in 0..LEGACY_SIZE {
+        for x in 0..LEGACY_SIZE {
+            let src = (y * LEGACY_SIZE + x) * 4;
+            let rgba = [
+                source[src],
+                source[src + 1],
+                source[src + 2],
+                source[src + 3],
+            ];
+            let dst_x = x * 2;
+            let dst_y = y * 2;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let dst = ((dst_y + dy) * ATLAS_SIZE + dst_x + dx) * 4;
+                    upgraded[dst..dst + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+    }
+
+    upgraded
+}
+
 /// Ensures `assets/textures/atlas.png` exists on disk, then loads it from the PNG file.
 pub fn ensure_atlas_png() -> Vec<u8> {
     let path = Path::new(ATLAS_PATH);
@@ -978,6 +1007,18 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 let idx = (ty * ATLAS_SIZE + tx) * 4;
                 if pixels.get(idx + 3).copied().unwrap_or(0) > 0 {
                     return pixels;
+                }
+            }
+
+            // Preserve an existing customized 16px atlas by scaling it up rather than
+            // replacing it with freshly generated textures on the first 32px launch.
+            if w == 256 && h == 256 {
+                let legacy_idx = ((123usize / 16 * 16 + 8) * 256
+                    + (123usize % 16 * 16 + 8)) * 4;
+                if pixels.get(legacy_idx + 3).copied().unwrap_or(0) > 0 {
+                    let upgraded = upscale_legacy_atlas(&pixels);
+                    let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &upgraded);
+                    return upgraded;
                 }
             }
         }
