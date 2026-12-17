@@ -1938,7 +1938,8 @@ impl EventHandler for RustCraft {
                         if rect.contains(x, y) {
                             match i {
                                 0 => self.menu_screen = MenuScreen::LoadWorld,
-                                1 => self.create_new_world(),
+                                1 if next_world_slot().is_some() => self.create_new_world(),
+                                1 => {}
                                 _ => self.menu_screen = MenuScreen::Title,
                             }
                             return;
