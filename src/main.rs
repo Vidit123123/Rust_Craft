@@ -1092,17 +1092,41 @@ impl RustCraft {
         if std::fs::create_dir_all(&save_dir).is_err() { return false; }
 
         // Keep the legacy World 1 origin; other slots use distinct terrain coordinates.
-        let spawn_x = if slot == 1 { 8.5 } else { slot as f32 * 10_000.0 + 8.5 };
-        let center_cx = (spawn_x.floor() as i32).div_euclid(CHUNK_SIZE);
+        let base_x = if slot == 1 { 8 } else { slot as i32 * 10_000 + 8 };
+        let center_cx = base_x.div_euclid(CHUNK_SIZE);
         let new_world = World::new_at(save_dir.clone(), center_cx, 0);
-        let spawn_y = new_world.spawn_height(spawn_x.floor() as i32, 8);
+
+        // Look for a dry, solid spawn surface inside the synchronously loaded 3x3 chunk area.
+        let (mut spawn_block_x, mut spawn_block_z) = (base_x, 8i32);
+        let mut spawn_y = new_world.spawn_height(spawn_block_x, spawn_block_z);
+        'find_spawn: for radius in 0i32..=15 {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    if radius > 0 && dx.abs() != radius && dz.abs() != radius { continue; }
+                    let x = base_x + dx;
+                    let z = 8 + dz;
+                    let y = new_world.spawn_height(x, z);
+                    let feet_y = y.floor() as i32;
+                    if new_world.get_block(x, feet_y, z) == block::BlockId::Air
+                        && new_world.get_block(x, feet_y - 1, z).is_solid()
+                    {
+                        spawn_block_x = x;
+                        spawn_block_z = z;
+                        spawn_y = y;
+                        break 'find_spawn;
+                    }
+                }
+            }
+        }
+        let spawn_x = spawn_block_x as f32 + 0.5;
+        let spawn_z = spawn_block_z as f32 + 0.5;
 
         let old_keys: Vec<_> = self.subchunk_gpu.keys().copied().collect();
         for key in old_keys { self.delete_subchunk_gpu(key); }
 
         self.world = new_world;
-        self.player = Player::new(vec3(spawn_x, spawn_y, 8.5));
-        self.spawn_pos = vec3(spawn_x, spawn_y, 8.5);
+        self.player = Player::new(vec3(spawn_x, spawn_y, spawn_z));
+        self.spawn_pos = vec3(spawn_x, spawn_y, spawn_z);
         self.inventory = Inventory::load(&save_dir.join("inventory.bin")).unwrap_or_default();
         self.hunger = load_hunger(&save_dir.join("hunger.bin"));
         self.hunger_timer = 0.0;
