@@ -15,6 +15,7 @@ pub const MAX_HOSTILE: usize = 12;
 const DESPAWN_DIST: f32 = 72.0;
 
 pub const MOB_SKIN_SIZE: usize = 64;
+const SOURCE_MOB_SKIN_SIZE: usize = 32;
 pub const MOB_ATLAS_COLS: usize = 5;
 pub const MOB_ATLAS_ROWS: usize = 4;
 
@@ -954,7 +955,7 @@ pub fn cube_mesh() -> (Vec<MobVertex>, Vec<u16>) {
 }
 
 
-/// Head cube with a different 16x16 skin quadrant on each direction.
+/// Head cube with a different 32x32 skin quadrant on each direction.
 /// +Z is the face; -Z is the back; X sides use the side quadrant;
 /// top and bottom use the accent/underside quadrant.
 pub fn head_cube_mesh() -> (Vec<MobVertex>, Vec<u16>) {
@@ -1004,7 +1005,7 @@ pub enum LimbAnim {
 pub struct Part {
     pub center: [f32; 3],
     pub size: [f32; 3],
-    /// Quadrant in the 32x32 mob PNG: 0=Head/Face, 1=Body, 2=Limbs, 3=Accent/Snout/Horns/Wings
+    /// Quadrant in the 64x64 mob PNG: 0=Head/Face, 1=Body, 2=Limbs, 3=Accent/Snout/Horns/Wings
     pub quadrant: u8,
     pub anim: LimbAnim,
 }
@@ -1177,7 +1178,7 @@ fn fill_quad(img: &mut [u8], q: u8, rgb: [u8; 3], var: i32, seed: u32) {
             let d = if var > 0 { (h % (var as u32 * 2 + 1)) as i32 - var } else { 0 };
             let px = qx + x;
             let py = qy + y;
-            let idx = (py * MOB_SKIN_SIZE + px) * 4;
+            let idx = (py * SOURCE_MOB_SKIN_SIZE + px) * 4;
             img[idx] = (rgb[0] as i32 + d).clamp(0, 255) as u8;
             img[idx + 1] = (rgb[1] as i32 + d).clamp(0, 255) as u8;
             img[idx + 2] = (rgb[2] as i32 + d).clamp(0, 255) as u8;
@@ -1207,7 +1208,7 @@ fn draw_eyes(img: &mut [u8], white: [u8; 3], pupil: [u8; 3]) {
 }
 
 fn build_mob_skin_png(kind: MobKind) -> Vec<u8> {
-    let mut img = vec![0u8; MOB_SKIN_SIZE * MOB_SKIN_SIZE * 4];
+    let mut img = vec![0u8; SOURCE_MOB_SKIN_SIZE * SOURCE_MOB_SKIN_SIZE * 4];
     let s = (kind as u32 + 1) * 97;
 
     match kind {
@@ -1524,7 +1525,7 @@ fn enrich_body_texture(skin: &mut [u8], kind: MobKind) {
 }
 
 /// Loads the single 80x64 face sheet (20 tiles, in `ALL_MOBS` order), overlays each
-/// 16x16 portrait onto the front/head quadrant, then packs the mob skins into the GPU atlas.
+/// 32x32 portrait onto the front/head quadrant, then packs the mob skins into the GPU atlas.
 pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
     let atlas_w = MOB_ATLAS_COLS * MOB_SKIN_SIZE;
     let atlas_h = MOB_ATLAS_ROWS * MOB_SKIN_SIZE;
