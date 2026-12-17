@@ -948,9 +948,10 @@ impl RustCraft {
     fn place_action(&mut self) {
         let eye = self.player.eye_position();
         let hit = self.world.raycast(eye, self.player.get_direction());
-        // Right-click a Crafting Table opens 3x3 grid (sneak + right-click places a block against it).
+        // Right-click a tribute chest collects its one-time loot; a Crafting Table opens 3x3 crafting.
         if let Some(h) = &hit {
             if h.hit_block == block::BlockId::Chest && !self.player.sneak_held {
+                self.rmb_held = false;
                 let (x, y, z) = h.block;
                 let loot = tribute_loot(x, y, z);
                 let mut preview = self.inventory.clone();
