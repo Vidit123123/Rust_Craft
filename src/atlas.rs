@@ -1103,8 +1103,9 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 let ty = (123usize / TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
                 let idx = (ty * ATLAS_SIZE + tx) * 4;
                 let chest_corner = ((6 * TILE_SIZE) * ATLAS_SIZE + 15 * TILE_SIZE) * 4;
-                let armor_signature = (((6 * TILE_SIZE + 2) * ATLAS_SIZE
-                    + 7 * TILE_SIZE + 8) * 4) + 3;
+                // New helmet silhouette reaches logical row 1; the old box icon began at row 3.
+                let armor_signature = (((7 * TILE_SIZE + PIXEL_SCALE) * ATLAS_SIZE
+                    + 8 * PIXEL_SCALE) * 4) + 3;
                 if pixels.get(idx + 3).copied().unwrap_or(0) > 0
                     && pixels.get(chest_corner + 3).copied().unwrap_or(0) > 0
                     && pixels.get(armor_signature).copied().unwrap_or(0) > 0
