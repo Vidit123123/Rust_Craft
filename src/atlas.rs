@@ -967,7 +967,7 @@ fn generate_font_tiles(atlas: &mut [u8]) {
 }
 
 /// Upscales an existing 256x256 or 512x512 atlas without changing its artwork.
-/// This keeps locally customized block and item textures when migrating to 32px tiles.
+/// This keeps locally customized block and item textures when migrating to 64px tiles.
 fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
     let mut upgraded = vec![0u8; ATLAS_SIZE * ATLAS_SIZE * 4];
     let legacy_size = (source.len() / 4).isqrt();
