@@ -308,6 +308,13 @@ pub const RECIPES: &[Recipe] = &[
     shapeless(&[(BlockId::Pumpkin, 1), (BlockId::Torch, 1)], (BlockId::Glowstone, 1), false),
     shapeless(&[(BlockId::Gravel, 1), (BlockId::Flint, 1)], (BlockId::Clay, 2), false),
     shapeless(&[(BlockId::Gunpowder, 2), (BlockId::Sand, 2)], (BlockId::SmoothStone, 4), false),
+
+    // Bed: three wool across the top, three planks beneath (crafting table).
+    shaped(3, 2, [
+        Some(BlockId::Wool), Some(BlockId::Wool), Some(BlockId::Wool),
+        Some(BlockId::OakPlanks), Some(BlockId::OakPlanks), Some(BlockId::OakPlanks),
+        None, None, None,
+    ], false, (BlockId::Bed, 1), true),
 ];
 
 /// Returns `(recipe_index, output_block, output_count)` for the active `side x side` grid.
