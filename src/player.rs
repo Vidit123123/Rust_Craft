@@ -324,8 +324,7 @@ impl Player {
         }
 
         // Grounded is decided ONCE per frame, after all substeps, by probing just under the
-        // feet. (Before, the 2nd substep reset it to false every frame, so `jump_held &&
-        // grounded` was never true: you could fly but never jump.)
+        // feet, so jumping remains reliable after removing the old flight toggle.
         self.grounded = self.velocity.y <= 0.001
             && self.collides_at(self.position - vec3(0.0, 0.03, 0.0), world);
 
