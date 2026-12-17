@@ -1102,13 +1102,14 @@ impl RustCraft {
 
         self.world = new_world;
         self.player = Player::new(vec3(spawn_x, spawn_y, 8.5));
+        self.spawn_pos = vec3(spawn_x, spawn_y, 8.5);
         self.inventory = Inventory::load(&save_dir.join("inventory.bin")).unwrap_or_default();
         self.hunger = load_hunger(&save_dir.join("hunger.bin"));
         self.hunger_timer = 0.0;
         self.health = 20.0;
         self.hurt_flash = 0.0;
         self.regen_timer = 0.0;
-        self.mobs = Mobs::default();
+        self.mobs = Mobs::new(0x9E37_79B9);
         self.cursor = None;
         self.selected_slot = 0;
         self.craft_grid = [None; 9];
