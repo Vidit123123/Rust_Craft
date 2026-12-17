@@ -1015,6 +1015,32 @@ fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
 }
 
 /// Ensures `assets/textures/atlas.png` exists on disk, then loads it from the PNG file.
+fn repair_chest_tile(atlas: &mut [u8]) {
+    let ox = (111usize % TILES_PER_ROW) * TILE_SIZE;
+    let oy = (111usize / TILES_PER_ROW) * TILE_SIZE;
+    for py in 0..TILE_SIZE {
+        for px in 0..TILE_SIZE {
+            let x = px / PIXEL_SCALE;
+            let y = py / PIXEL_SCALE;
+            let grain = ((x * 7 + y * 11 + x * y) % 9) as u8;
+            let mut col = [112u8.saturating_add(grain), 66u8.saturating_add(grain / 2), 32u8.saturating_add(grain / 3), 255];
+            if x >= 1 && x <= 14 && y >= 1 && y <= 14 {
+                let edge = x == 1 || x == 14 || y == 1 || y == 14;
+                let seam = y == 7 || y == 8;
+                col = if edge { [55, 34, 20, 255] }
+                    else if seam { [42, 28, 18, 255] }
+                    else if (x + y) % 5 == 0 { [151, 91, 43, 255] }
+                    else { [128, 76, 36, 255] };
+            }
+            if (7..10).contains(&x) && (6..11).contains(&y) {
+                col = if x == 8 && y == 8 { [250, 218, 120, 255] } else { [224, 174, 72, 255] };
+            }
+            let idx = ((oy + py) * ATLAS_SIZE + ox + px) * 4;
+            atlas[idx..idx + 4].copy_from_slice(&col);
+        }
+    }
+}
+
 pub fn ensure_atlas_png() -> Vec<u8> {
     let path = Path::new(ATLAS_PATH);
     if path.exists() {
@@ -1024,9 +1050,16 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 let tx = (123usize % TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
                 let ty = (123usize / TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
                 let idx = (ty * ATLAS_SIZE + tx) * 4;
-                if pixels.get(idx + 3).copied().unwrap_or(0) > 0 {
+                let chest_corner = ((6 * TILE_SIZE) * ATLAS_SIZE + 15 * TILE_SIZE) * 4;
+                if pixels.get(idx + 3).copied().unwrap_or(0) > 0
+                    && pixels.get(chest_corner + 3).copied().unwrap_or(0) > 0
+                {
                     return pixels;
                 }
+                let mut repaired = pixels;
+                repair_chest_tile(&mut repaired);
+                let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &repaired);
+                return repaired;
             }
 
             // Preserve customized 16px/32px tile atlases when upgrading to 64px tiles.
@@ -1035,7 +1068,8 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 let legacy_idx = ((123usize / 16 * legacy_tile + legacy_tile / 2) * w as usize
                     + (123usize % 16 * legacy_tile + legacy_tile / 2)) * 4;
                 if pixels.get(legacy_idx + 3).copied().unwrap_or(0) > 0 {
-                    let upgraded = upscale_legacy_atlas(&pixels);
+                    let mut upgraded = upscale_legacy_atlas(&pixels);
+                    repair_chest_tile(&mut upgraded);
                     let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &upgraded);
                     return upgraded;
                 }
