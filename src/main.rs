@@ -1,0 +1,1905 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use glam::{Mat4, Vec3, Vec4, vec3};
+use miniquad::*;
+
+mod atlas;
+mod block;
+mod crafting;
+mod inventory;
+mod mining;
+mod mobs;
+mod noise;
+mod player;
+mod png;
+mod storage;
+mod ui;
+mod world;
+
+use atlas::create_atlas_texture;
+use block::{ChunkVertex, UiVertex};
+use inventory::{Inventory, Stack};
+use mining::Miner;
+use mobs::Mobs;
+use player::Player;
+use ui::{
+    MAX_UI_INDICES, MAX_UI_VERTS, PauseAction, RECIPE_PAGE_SIZE, UiBatch, craft_inv_layout,
+    draw_crafting_inventory, draw_crosshair, draw_hearts, draw_hotbar, draw_pause_menu,
+    filtered_recipe_indices, pause_menu_buttons,
+};
+use world::{CHUNK_SIZE, SUBCHUNK_SIZE, SUBCHUNKS_PER_COL, World};
+
+// ==========================================
+// SHADERS (GLSL #version 100 for 128 MB / OpenGL 2.1+ compatibility)
+// ==========================================
+
+const INVENTORY_PATH: &str = "saves/default/inventory.bin";
+
+const CHUNK_VS: &str = r#"#version 100
+attribute vec4 pos_meta;
+attribute vec4 uv_light;
+
+uniform mat4 mvp;
+uniform vec3 chunk_offset;
+uniform vec3 camera_pos;
+uniform float time;
+
+varying lowp vec2 v_uv;
+varying lowp float v_tile;
+varying lowp float v_shade;
+varying lowp vec2 v_light;
+varying mediump float v_dist;
+
+void main() {
+    float meta = pos_meta.w;
+    float face = mod(floor(meta + 0.1), 8.0);
+    float ao = mod(floor((meta + 0.1) / 8.0), 4.0);
+    float water_dip = floor((meta + 0.1) / 32.0);
+
+    vec3 world_pos = chunk_offset + pos_meta.xyz;
+    if (water_dip > 0.5) {
+        world_pos.y -= 0.12 + 0.025 * sin(time * 2.4 + world_pos.x * 0.9 + world_pos.z * 0.9);
+    }
+
+    float face_shade = 1.0;
+    if (face > 0.5 && face < 1.5) {
+        face_shade = 0.58;
+    } else if (face >= 1.5 && face < 3.5) {
+        face_shade = 0.86;
+    } else if (face >= 3.5) {
+        face_shade = 0.78;
+    }
+
+    float ao_shade = 0.54 + 0.46 * (ao / 3.0);
+
+    float light_byte = floor(uv_light.w + 0.1);
+    float sky = mod(light_byte, 16.0) / 15.0;
+    float blk = floor(light_byte / 16.0) / 15.0;
+
+    v_uv = uv_light.xy;
+    v_tile = uv_light.z;
+    v_shade = face_shade * ao_shade;
+    v_light = vec2(sky, blk);
+    v_dist = distance(world_pos, camera_pos);
+
+    gl_Position = mvp * vec4(world_pos, 1.0);
+}
+"#;
+
+const CHUNK_FS: &str = r#"#version 100
+precision mediump float;
+
+uniform sampler2D atlas;
+uniform float sun_intensity;
+uniform vec3 fog_color;
+uniform float fog_start;
+uniform float fog_end;
+
+varying lowp vec2 v_uv;
+varying lowp float v_tile;
+varying lowp float v_shade;
+varying lowp vec2 v_light;
+varying mediump float v_dist;
+
+void main() {
+    float tid = floor(v_tile + 0.25);
+    float tx = mod(tid, 16.0);
+    float ty = floor(tid / 16.0);
+    vec2 sub_uv = clamp(fract(v_uv), 0.002, 0.998);
+    vec2 atlas_uv = (vec2(tx, ty) + sub_uv) / 16.0;
+
+    vec4 tex = texture2D(atlas, atlas_uv);
+    if (tex.a < 0.12) {
+        discard;
+    }
+
+    vec3 sky_l = vec3(v_light.x) * max(sun_intensity, 0.16);
+    vec3 blk_l = vec3(v_light.y * 1.05, v_light.y * 0.86, v_light.y * 0.62);
+    vec3 light_rgb = max(max(sky_l, blk_l), vec3(0.11));
+
+    vec3 lit = tex.rgb * light_rgb * v_shade;
+    float fog_f = clamp((v_dist - fog_start) / max(fog_end - fog_start, 1.0), 0.0, 1.0);
+    gl_FragColor = vec4(mix(lit, fog_color, fog_f), tex.a);
+}
+"#;
+
+const MOB_VS: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 uv;
+attribute float shade;
+
+uniform mat4 mvp;
+uniform vec4 uv_rect;
+
+varying lowp vec2 v_uv;
+varying lowp float v_shade;
+
+void main() {
+    v_uv = uv_rect.xy + uv * uv_rect.zw;
+    v_shade = shade;
+    gl_Position = mvp * vec4(position, 1.0);
+}
+"#;
+
+const MOB_FS: &str = r#"#version 100
+precision mediump float;
+
+uniform sampler2D mob_atlas;
+uniform vec4 tint;
+
+varying lowp vec2 v_uv;
+varying lowp float v_shade;
+
+void main() {
+    vec4 tex = texture2D(mob_atlas, v_uv);
+    if (tex.a < 0.05) {
+        discard;
+    }
+    vec3 col = mix(tex.rgb * tint.rgb, vec3(1.0, 1.0, 1.0), tint.a);
+    gl_FragColor = vec4(col * v_shade, 1.0);
+}
+"#;
+
+const LINE_VS: &str = r#"#version 100
+attribute vec3 position;
+uniform mat4 mvp;
+void main() {
+    gl_Position = mvp * vec4(position, 1.0);
+}
+"#;
+
+const LINE_FS: &str = r#"#version 100
+precision lowp float;
+uniform vec4 line_color;
+void main() {
+    gl_FragColor = line_color;
+}
+"#;
+
+const UI_VS: &str = r#"#version 100
+attribute vec2 pos;
+attribute vec2 uv;
+attribute vec4 color;
+
+uniform mat4 mvp;
+
+varying lowp vec2 v_uv;
+varying lowp vec4 v_color;
+
+void main() {
+    v_uv = uv;
+    v_color = color / 255.0;
+    gl_Position = mvp * vec4(pos, 0.0, 1.0);
+}
+"#;
+
+const UI_FS: &str = r#"#version 100
+precision mediump float;
+
+uniform sampler2D atlas;
+
+varying lowp vec2 v_uv;
+varying lowp vec4 v_color;
+
+void main() {
+    vec4 tex = texture2D(atlas, v_uv);
+    vec4 col = tex * v_color;
+    if (col.a < 0.02) {
+        discard;
+    }
+    gl_FragColor = col;
+}
+"#;
+
+#[repr(C)]
+struct ChunkUniforms {
+    mvp: Mat4,
+    chunk_offset: [f32; 3],
+    _pad0: f32,
+    camera_pos: [f32; 3],
+    time: f32,
+    fog_color: [f32; 3],
+    sun_intensity: f32,
+    fog_start: f32,
+    fog_end: f32,
+}
+
+#[repr(C)]
+struct MobUniforms {
+    mvp: Mat4,
+    uv_rect: [f32; 4],
+    tint: [f32; 4],
+}
+
+#[repr(C)]
+struct LineUniforms {
+    mvp: Mat4,
+    line_color: [f32; 4],
+}
+
+#[repr(C)]
+struct UiUniforms {
+    mvp: Mat4,
+}
+
+// ==========================================
+// GPU MESH STORAGE
+// ==========================================
+
+struct MeshBuffers {
+    bindings: Bindings,
+    index_count: i32,
+    gpu_bytes: usize,
+}
+
+struct SubChunkGpu {
+    opaque: Option<MeshBuffers>,
+    trans: Option<MeshBuffers>,
+}
+
+impl SubChunkGpu {
+    fn total_bytes(&self) -> usize {
+        self.opaque.as_ref().map_or(0, |m| m.gpu_bytes)
+            + self.trans.as_ref().map_or(0, |m| m.gpu_bytes)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Frustum {
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    fn from_view_proj(m: Mat4) -> Self {
+        let r0 = m.row(0);
+        let r1 = m.row(1);
+        let r2 = m.row(2);
+        let r3 = m.row(3);
+        let mut planes = [
+            r3 + r0, // Left
+            r3 - r0, // Right
+            r3 + r1, // Bottom
+            r3 - r1, // Top
+            r3 + r2, // Near
+            r3 - r2, // Far
+        ];
+        for p in &mut planes {
+            let len = Vec3::new(p.x, p.y, p.z).length();
+            if len > 1e-6 {
+                *p /= len;
+            }
+        }
+        Self { planes }
+    }
+
+    fn intersects_aabb(&self, min: Vec3, max: Vec3) -> bool {
+        for p in &self.planes {
+            let px = if p.x >= 0.0 { max.x } else { min.x };
+            let py = if p.y >= 0.0 { max.y } else { min.y };
+            let pz = if p.z >= 0.0 { max.z } else { min.z };
+            if p.x * px + p.y * py + p.z * pz + p.w < 0.0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+// ==========================================
+// GAME STATE
+// ==========================================
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayMode {
+    None,
+    Inventory,
+    PauseMenu,
+}
+
+struct RustCraft {
+    ctx: Box<dyn RenderingBackend>,
+    atlas: TextureId,
+
+    opaque_pipeline: Pipeline,
+    trans_pipeline: Pipeline,
+    line_pipeline: Pipeline,
+    ui_pipeline: Pipeline,
+    sky_pipeline: Pipeline,
+
+    selection_bindings: Bindings,
+    sky_bindings: Bindings,
+    ui_vb: BufferId,
+    ui_ib: BufferId,
+    ui_bindings: Bindings,
+    ui_batch: UiBatch,
+
+    subchunk_gpu: HashMap<(i32, usize, i32), SubChunkGpu>,
+    total_mesh_bytes: usize,
+
+    world: World,
+    player: Player,
+
+    inventory: Inventory,
+    cursor: Option<Stack>,
+    miner: Miner,
+    selected_slot: usize,
+    render_distance: i32,
+
+    overlay: OverlayMode,
+    show_debug: bool,
+
+    time_of_day: f32, // 0.0..1.0 (0.25 = noon, 0.75 = midnight)
+    day_cycle_enabled: bool,
+    elapsed_time: f32,
+
+    last_frame: Instant,
+    fps_smooth: f32,
+    frame_ms_smooth: f32,
+
+    mouse_x: f32,
+    mouse_y: f32,
+    lmb_held: bool,
+    rmb_held: bool,
+    place_cooldown: f32,
+    last_space_press: f32,
+
+    status_toast: Option<(String, f32)>,
+
+    mob_pipeline: Pipeline,
+    mob_bindings: Bindings,
+    mob_index_count: i32,
+    mobs: Mobs,
+    health: f32, // 20 = 10 hearts
+    hurt_flash: f32,
+    regen_timer: f32,
+    attack_cd: f32,
+    spawn_pos: Vec3,
+    craft_table: bool, // crafting screen opened from a placed Crafting Table
+    craft_grid: [Option<Stack>; 9],
+    show_recipe_book: bool,
+    recipe_craftable_only: bool,
+    recipe_page: usize,
+    shift_held: bool,
+}
+
+impl RustCraft {
+    fn new() -> Self {
+        let mut ctx = window::new_rendering_backend();
+        let atlas = create_atlas_texture(ctx.as_mut());
+
+        let save_dir = PathBuf::from("saves").join("default");
+        let world = World::new(save_dir);
+        let spawn_y = world.spawn_height(8, 8);
+        let player = Player::new(vec3(8.5, spawn_y, 8.5));
+
+        // Chunk shader & pipelines
+        let chunk_shader = ctx
+            .new_shader(
+                ShaderSource::Glsl {
+                    vertex: CHUNK_VS,
+                    fragment: CHUNK_FS,
+                },
+                ShaderMeta {
+                    images: vec!["atlas".into()],
+                    uniforms: UniformBlockLayout {
+                        uniforms: vec![
+                            UniformDesc::new("mvp", UniformType::Mat4),
+                            UniformDesc::new("chunk_offset", UniformType::Float3),
+                            UniformDesc::new("_pad0", UniformType::Float1),
+                            UniformDesc::new("camera_pos", UniformType::Float3),
+                            UniformDesc::new("time", UniformType::Float1),
+                            UniformDesc::new("fog_color", UniformType::Float3),
+                            UniformDesc::new("sun_intensity", UniformType::Float1),
+                            UniformDesc::new("fog_start", UniformType::Float1),
+                            UniformDesc::new("fog_end", UniformType::Float1),
+                        ],
+                    },
+                },
+            )
+            .expect("chunk shader compile failed");
+
+        let chunk_attrs = [
+            VertexAttribute::new("pos_meta", VertexFormat::Byte4),
+            VertexAttribute::new("uv_light", VertexFormat::Byte4),
+        ];
+
+        let opaque_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &chunk_attrs,
+            chunk_shader,
+            PipelineParams {
+                cull_face: CullFace::Back,
+                front_face_order: FrontFaceOrder::CounterClockwise,
+                depth_test: Comparison::LessOrEqual,
+                depth_write: true,
+                ..Default::default()
+            },
+        );
+
+        let trans_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &chunk_attrs,
+            chunk_shader,
+            PipelineParams {
+                cull_face: CullFace::Nothing,
+                depth_test: Comparison::LessOrEqual,
+                // miniquad only enables the depth TEST when depth_write is true. With `false`
+                // the water was drawn over everything (blue water seen through solid blocks).
+                depth_write: true,
+                color_blend: Some(BlendState::new(
+                    Equation::Add,
+                    BlendFactor::Value(BlendValue::SourceAlpha),
+                    BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+                )),
+                ..Default::default()
+            },
+        );
+
+        // Selection box pipeline
+        let line_shader = ctx
+            .new_shader(
+                ShaderSource::Glsl {
+                    vertex: LINE_VS,
+                    fragment: LINE_FS,
+                },
+                ShaderMeta {
+                    images: vec![],
+                    uniforms: UniformBlockLayout {
+                        uniforms: vec![
+                            UniformDesc::new("mvp", UniformType::Mat4),
+                            UniformDesc::new("line_color", UniformType::Float4),
+                        ],
+                    },
+                },
+            )
+            .expect("line shader compile failed");
+
+        let line_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &[VertexAttribute::new("position", VertexFormat::Float3)],
+            line_shader,
+            PipelineParams {
+                primitive_type: PrimitiveType::Lines,
+                depth_test: Comparison::LessOrEqual,
+                depth_write: true, // needed for the depth test to be active (see water pipeline)
+                ..Default::default()
+            },
+        );
+
+        let e0 = -0.004f32;
+        let e1 = 1.004f32;
+        let sel_verts: [[f32; 3]; 8] = [
+            [e0, e0, e0],
+            [e1, e0, e0],
+            [e1, e1, e0],
+            [e0, e1, e0],
+            [e0, e0, e1],
+            [e1, e0, e1],
+            [e1, e1, e1],
+            [e0, e1, e1],
+        ];
+        let sel_inds: [u16; 24] = [
+            0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7,
+        ];
+        let sel_vb = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&sel_verts),
+        );
+        let sel_ib = ctx.new_buffer(
+            BufferType::IndexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&sel_inds),
+        );
+        let selection_bindings = Bindings {
+            vertex_buffers: vec![sel_vb],
+            index_buffer: sel_ib,
+            images: vec![],
+        };
+
+        // Sky quad (sun / moon)
+        let sky_verts: [[f32; 3]; 4] = [
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ];
+        let sky_inds: [u16; 6] = [0, 1, 2, 0, 2, 3];
+        let sky_vb = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&sky_verts),
+        );
+        let sky_ib = ctx.new_buffer(
+            BufferType::IndexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&sky_inds),
+        );
+        let sky_bindings = Bindings {
+            vertex_buffers: vec![sky_vb],
+            index_buffer: sky_ib,
+            images: vec![],
+        };
+        let sky_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &[VertexAttribute::new("position", VertexFormat::Float3)],
+            line_shader,
+            PipelineParams {
+                primitive_type: PrimitiveType::Triangles,
+                depth_test: Comparison::Always,
+                depth_write: false,
+                ..Default::default()
+            },
+        );
+
+        // UI shader & reusable dynamic stream buffers
+        let ui_shader = ctx
+            .new_shader(
+                ShaderSource::Glsl {
+                    vertex: UI_VS,
+                    fragment: UI_FS,
+                },
+                ShaderMeta {
+                    images: vec!["atlas".into()],
+                    uniforms: UniformBlockLayout {
+                        uniforms: vec![UniformDesc::new("mvp", UniformType::Mat4)],
+                    },
+                },
+            )
+            .expect("ui shader compile failed");
+
+        let ui_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &[
+                VertexAttribute::new("pos", VertexFormat::Float2),
+                VertexAttribute::new("uv", VertexFormat::Float2),
+                VertexAttribute::new("color", VertexFormat::Byte4),
+            ],
+            ui_shader,
+            PipelineParams {
+                depth_test: Comparison::Always,
+                depth_write: false,
+                color_blend: Some(BlendState::new(
+                    Equation::Add,
+                    BlendFactor::Value(BlendValue::SourceAlpha),
+                    BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+                )),
+                ..Default::default()
+            },
+        );
+
+        let ui_vb = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Stream,
+            BufferSource::empty::<UiVertex>(MAX_UI_VERTS),
+        );
+        let ui_ib = ctx.new_buffer(
+            BufferType::IndexBuffer,
+            BufferUsage::Stream,
+            BufferSource::empty::<u16>(MAX_UI_INDICES),
+        );
+        let ui_bindings = Bindings {
+            vertex_buffers: vec![ui_vb],
+            index_buffer: ui_ib,
+            images: vec![atlas],
+        };
+
+        // Mob pipeline: PNG-textured, per-face-shaded boxes (one shared unit-cube mesh + 160x128 PNG atlas).
+        let mob_atlas = mobs::create_mob_atlas_texture(ctx.as_mut());
+        let mob_shader = ctx
+            .new_shader(
+                ShaderSource::Glsl {
+                    vertex: MOB_VS,
+                    fragment: MOB_FS,
+                },
+                ShaderMeta {
+                    images: vec!["mob_atlas".into()],
+                    uniforms: UniformBlockLayout {
+                        uniforms: vec![
+                            UniformDesc::new("mvp", UniformType::Mat4),
+                            UniformDesc::new("uv_rect", UniformType::Float4),
+                            UniformDesc::new("tint", UniformType::Float4),
+                        ],
+                    },
+                },
+            )
+            .expect("mob shader compile failed");
+        let mob_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &[
+                VertexAttribute::new("position", VertexFormat::Float3),
+                VertexAttribute::new("uv", VertexFormat::Float2),
+                VertexAttribute::new("shade", VertexFormat::Float1),
+            ],
+            mob_shader,
+            PipelineParams {
+                cull_face: CullFace::Back,
+                front_face_order: FrontFaceOrder::CounterClockwise,
+                depth_test: Comparison::LessOrEqual,
+                depth_write: true,
+                ..Default::default()
+            },
+        );
+        let (cube_v, cube_i) = mobs::cube_mesh();
+        let mob_vb = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&cube_v),
+        );
+        let mob_ib = ctx.new_buffer(
+            BufferType::IndexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&cube_i),
+        );
+        let mob_bindings = Bindings {
+            vertex_buffers: vec![mob_vb],
+            index_buffer: mob_ib,
+            images: vec![mob_atlas],
+        };
+        let mob_index_count = cube_i.len() as i32;
+
+        let mut game = Self {
+            ctx,
+            atlas,
+            opaque_pipeline,
+            trans_pipeline,
+            line_pipeline,
+            ui_pipeline,
+            sky_pipeline,
+            selection_bindings,
+            sky_bindings,
+            ui_vb,
+            ui_ib,
+            ui_bindings,
+            ui_batch: UiBatch::new(),
+            subchunk_gpu: HashMap::new(),
+            total_mesh_bytes: 0,
+            world,
+            player,
+            inventory: Inventory::load(&PathBuf::from(INVENTORY_PATH)).unwrap_or_default(),
+            cursor: None,
+            miner: Miner::default(),
+            selected_slot: 0,
+            render_distance: 6,
+            overlay: OverlayMode::None,
+            show_debug: false,
+            time_of_day: 0.22,
+            day_cycle_enabled: true,
+            elapsed_time: 0.0,
+            last_frame: Instant::now(),
+            fps_smooth: 60.0,
+            frame_ms_smooth: 16.6,
+            mouse_x: 0.0,
+            mouse_y: 0.0,
+            lmb_held: false,
+            rmb_held: false,
+            place_cooldown: 0.0,
+            last_space_press: -10.0,
+            status_toast: Some(("Survival: hold LMB mine | RMB place | E inventory | C craft | F fly".into(), 5.0)),
+            mob_pipeline,
+            mob_bindings,
+            mob_index_count,
+            mobs: Mobs::new(0x9E37_79B9),
+            health: 20.0,
+            hurt_flash: 0.0,
+            regen_timer: 0.0,
+            attack_cd: 0.0,
+            spawn_pos: vec3(8.5, spawn_y, 8.5),
+            craft_table: false,
+            craft_grid: [None; 9],
+            show_recipe_book: true,
+            recipe_craftable_only: false,
+            recipe_page: 0,
+            shift_held: false,
+        };
+
+        // Mesh initial spawn chunks immediately so first frame shows terrain.
+        game.rebuild_dirty_subchunks(usize::MAX);
+        game
+    }
+
+    fn set_mouse_captured(&mut self, captured: bool) {
+        self.player.mouse_captured = captured;
+        window::set_cursor_grab(captured);
+        window::show_mouse(!captured);
+        if !captured {
+            self.player.clear_inputs();
+            self.lmb_held = false;
+            self.rmb_held = false;
+            self.miner.reset();
+        }
+    }
+
+    fn upload_mesh_part(
+        &mut self,
+        vertices: &[ChunkVertex],
+        indices: &[u16],
+    ) -> Option<MeshBuffers> {
+        if indices.is_empty() {
+            return None;
+        }
+        let vb = self.ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(vertices),
+        );
+        let ib = self.ctx.new_buffer(
+            BufferType::IndexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(indices),
+        );
+        let gpu_bytes = std::mem::size_of_val(vertices) + std::mem::size_of_val(indices);
+        Some(MeshBuffers {
+            bindings: Bindings {
+                vertex_buffers: vec![vb],
+                index_buffer: ib,
+                images: vec![self.atlas],
+            },
+            index_count: indices.len() as i32,
+            gpu_bytes,
+        })
+    }
+
+    fn delete_subchunk_gpu(&mut self, key: (i32, usize, i32)) {
+        if let Some(old) = self.subchunk_gpu.remove(&key) {
+            self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(old.total_bytes());
+            if let Some(m) = old.opaque {
+                for vb in m.bindings.vertex_buffers {
+                    self.ctx.delete_buffer(vb);
+                }
+                self.ctx.delete_buffer(m.bindings.index_buffer);
+            }
+            if let Some(m) = old.trans {
+                for vb in m.bindings.vertex_buffers {
+                    self.ctx.delete_buffer(vb);
+                }
+                self.ctx.delete_buffer(m.bindings.index_buffer);
+            }
+        }
+    }
+
+    fn rebuild_single_subchunk(&mut self, cx: i32, sy: usize, cz: i32) {
+        let mesh = self.world.build_subchunk_mesh(cx, sy, cz);
+        self.delete_subchunk_gpu((cx, sy, cz));
+        let opaque = self.upload_mesh_part(&mesh.opaque_vertices, &mesh.opaque_indices);
+        let trans = self.upload_mesh_part(&mesh.trans_vertices, &mesh.trans_indices);
+        if opaque.is_some() || trans.is_some() {
+            let gpu = SubChunkGpu { opaque, trans };
+            self.total_mesh_bytes += gpu.total_bytes();
+            self.subchunk_gpu.insert((cx, sy, cz), gpu);
+        }
+        if let Some(col) = self.world.chunks.get_mut(&(cx, cz)) {
+            col.dirty_mask &= !(1 << sy);
+        }
+    }
+
+    fn rebuild_dirty_subchunks(&mut self, budget: usize) {
+        let pcx = (self.player.position.x.floor() as i32).div_euclid(CHUNK_SIZE);
+        let pcz = (self.player.position.z.floor() as i32).div_euclid(CHUNK_SIZE);
+
+        let mut dirty_list: Vec<(i32, i32, usize, i32)> = Vec::new();
+        for (&(cx, cz), col) in &self.world.chunks {
+            if col.dirty_mask == 0 {
+                continue;
+            }
+            let dist2 = (cx - pcx) * (cx - pcx) + (cz - pcz) * (cz - pcz);
+            for sy in 0..SUBCHUNKS_PER_COL {
+                if (col.dirty_mask >> sy) & 1 != 0 {
+                    dirty_list.push((dist2, cx, sy, cz));
+                }
+            }
+        }
+
+        dirty_list.sort_by_key(|item| item.0);
+        // Count budget AND a ~5 ms time budget, so loading terrain while walking can never
+        // stall a frame (mouse look stays smooth). Always builds at least one.
+        let start = Instant::now();
+        for (i, (_, cx, sy, cz)) in dirty_list.into_iter().take(budget).enumerate() {
+            if budget != usize::MAX && i > 0 && start.elapsed().as_secs_f32() > 0.005 {
+                break;
+            }
+            self.rebuild_single_subchunk(cx, sy, cz);
+        }
+    }
+
+    fn remesh_after_edit(&mut self, wx: i32, wy: i32, wz: i32) {
+        let cx = wx.div_euclid(CHUNK_SIZE);
+        let cz = wz.div_euclid(CHUNK_SIZE);
+        let sy = (wy.clamp(0, 127) as usize) >> 4;
+        // Instant local subchunk remesh (0-frame latency!).
+        self.rebuild_single_subchunk(cx, sy, cz);
+        self.rebuild_dirty_subchunks(6);
+    }
+
+    fn damage_player(&mut self, amount: f32) {
+        self.health -= amount;
+        self.hurt_flash = 0.3;
+        self.regen_timer = 0.0;
+        if self.health <= 0.0 {
+            self.respawn();
+        }
+    }
+
+    fn respawn(&mut self) {
+        self.player.position = self.spawn_pos;
+        self.player.velocity = Vec3::ZERO;
+        self.player.fall_peak = self.spawn_pos.y;
+        self.player.fall_damage = 0.0;
+        self.health = 20.0;
+        self.mobs.list.clear();
+        self.status_toast = Some(("You died! Respawned at spawn (items kept)".into(), 4.0));
+    }
+
+    /// Left click on a mob = hit it. Returns true if a mob is under the crosshair (so the
+    /// click must not start mining the block behind it).
+    fn attack_click(&mut self) -> bool {
+        let eye = self.player.eye_position();
+        let dir = self.player.get_direction();
+        let Some((idx, t)) = self
+            .mobs
+            .raycast([eye.x, eye.y, eye.z], [dir.x, dir.y, dir.z], 3.6)
+        else {
+            return false;
+        };
+        if let Some(hit) = self.world.raycast(eye, dir) {
+            let c = vec3(
+                hit.block.0 as f32 + 0.5,
+                hit.block.1 as f32 + 0.5,
+                hit.block.2 as f32 + 0.5,
+            );
+            if (c - eye).length() - 0.5 < t {
+                return false; // a block is in front of the mob
+            }
+        }
+        if self.attack_cd > 0.0 {
+            return true;
+        }
+        self.attack_cd = 0.45;
+        let dmg = self
+            .inventory
+            .block_in(self.selected_slot)
+            .map_or(2.0, |b| b.attack_damage());
+        if let Some(kind) = self.mobs.damage(idx, dmg, [eye.x, eye.y, eye.z]) {
+            let rv = self.mobs.rand_u32();
+            if let Some((drop_item, n)) = mobs::Mobs::drops_for(kind, rv) {
+                self.inventory.add(drop_item, n);
+                let hint = if drop_item.is_food() { " (RMB to eat)" } else { "" };
+                self.status_toast = Some((format!("+{n} {}{hint}", drop_item.name()), 2.0));
+            }
+        }
+        true
+    }
+
+    /// Opens the unified inventory + crafting grid (2x2 by hand, 3x3 at a Crafting Table).
+    fn open_crafting(&mut self, at_table: bool, show_book: bool) {
+        self.craft_table = at_table;
+        self.show_recipe_book = show_book;
+        self.recipe_page = 0;
+        self.overlay = OverlayMode::Inventory;
+        self.set_mouse_captured(false);
+    }
+
+    fn close_overlay(&mut self) {
+        self.overlay = OverlayMode::None;
+        self.set_mouse_captured(true);
+    }
+
+    fn place_action(&mut self) {
+        let eye = self.player.eye_position();
+        let hit = self.world.raycast(eye, self.player.get_direction());
+        // Right-click a Crafting Table opens 3x3 grid (sneak + right-click places a block against it).
+        if let Some(h) = &hit {
+            if h.hit_block == block::BlockId::CraftingTable && !self.player.sneak_held {
+                self.open_crafting(true, true);
+                return;
+            }
+        }
+        let Some(block) = self.inventory.block_in(self.selected_slot) else {
+            return;
+        };
+        if block.is_food() {
+            if self.health < 20.0 {
+                let heal = block.food_heal();
+                self.inventory.take_one(self.selected_slot);
+                self.health = (self.health + heal).min(20.0);
+                let hearts = heal * 0.5;
+                self.status_toast = Some((format!("Ate {}: +{hearts:.1} hearts", block.name()), 1.5));
+            } else {
+                self.status_toast = Some(("Health already full!".into(), 1.2));
+            }
+            return;
+        }
+        if !block.is_placeable() {
+            return;
+        }
+        let Some(hit) = hit else {
+            return;
+        };
+        let (ax, ay, az) = hit.adjacent;
+        let can_place = !block.is_solid() || !self.player.overlaps_block(ax, ay, az);
+        if can_place && self.world.place_block(ax, ay, az, block) {
+            self.inventory.take_one(self.selected_slot);
+            self.remesh_after_edit(ax, ay, az);
+        }
+    }
+
+    /// Hold-to-break: progress, then collect the drop into the inventory.
+    fn update_mining(&mut self, dt: f32) {
+        let holding = self.lmb_held && self.player.mouse_captured && self.overlay == OverlayMode::None;
+        let aim = if holding {
+            let eye = self.player.eye_position();
+            self.world
+                .raycast(eye, self.player.get_direction())
+                .map(|h| (h.block, h.hit_block))
+        } else {
+            None
+        };
+        let can_collect = match aim.and_then(|(_, b)| b.drops()) {
+            Some(d) => self.inventory.can_add(d, 1),
+            None => true,
+        };
+        if holding && !can_collect && self.miner.cooldown <= 0.0 && self.miner.fraction() == 0.0 {
+            self.status_toast = Some(("Inventory full!".into(), 1.2));
+        }
+        let speed_mult = self
+            .inventory
+            .block_in(self.selected_slot)
+            .map_or(1.0, |b| b.pickaxe_speed());
+        if let Some(((bx, by, bz), block)) = self.miner.update(dt, holding, aim, can_collect, speed_mult) {
+            if self.world.break_block(bx, by, bz) {
+                if let Some(drop) = block.drops() {
+                    self.inventory.add(drop, 1);
+                }
+                self.remesh_after_edit(bx, by, bz);
+            }
+        }
+    }
+
+    fn craft_grid_side(&self) -> usize {
+        if self.craft_table { 3 } else { 2 }
+    }
+
+    fn close_inventory(&mut self) {
+        if let Some((b, n)) = self.cursor.take() {
+            let left = self.inventory.add(b, n);
+            if left > 0 {
+                self.status_toast = Some((format!("Inventory full - dropped {left} {}", b.name()), 2.0));
+            }
+        }
+        let overflow = crafting::return_grid_to_inventory(&mut self.inventory, &mut self.craft_grid);
+        if let Some((b, left)) = overflow.first() {
+            self.status_toast = Some((format!("Inventory full - dropped {left} {}", b.name()), 2.0));
+        }
+        self.craft_table = false;
+        self.overlay = OverlayMode::None;
+        self.set_mouse_captured(true);
+    }
+
+    fn save_all(&mut self) -> usize {
+        self.inventory.save(&PathBuf::from(INVENTORY_PATH));
+        self.world.save_all_modified()
+    }
+
+    fn sky_lighting_params(&self) -> ([f32; 3], f32, Vec3) {
+        let angle = self.time_of_day * std::f32::consts::TAU;
+        let sun_dir = vec3(angle.cos(), angle.sin(), 0.28).normalize();
+        let elevation = sun_dir.y;
+
+        let day_sky = vec3(0.50, 0.77, 0.96);
+        let sunset_sky = vec3(0.86, 0.48, 0.30);
+        let night_sky = vec3(0.05, 0.07, 0.14);
+
+        let sky_rgb = if elevation >= 0.18 {
+            let t = ((elevation - 0.18) / 0.35).clamp(0.0, 1.0);
+            sunset_sky.lerp(day_sky, t)
+        } else if elevation >= -0.15 {
+            let t = ((elevation + 0.15) / 0.33).clamp(0.0, 1.0);
+            night_sky.lerp(sunset_sky, t)
+        } else {
+            night_sky
+        };
+
+        let sun_intensity = ((elevation + 0.18) / 0.52).clamp(0.16, 1.0);
+        ([sky_rgb.x, sky_rgb.y, sky_rgb.z], sun_intensity, sun_dir)
+    }
+
+    fn time_label(&self) -> &'static str {
+        let t = self.time_of_day;
+        if (0.12..0.38).contains(&t) {
+            "Noon"
+        } else if (0.38..0.56).contains(&t) {
+            "Sunset"
+        } else if (0.56..0.92).contains(&t) {
+            "Night"
+        } else {
+            "Sunrise"
+        }
+    }
+
+    fn trigger_save(&mut self) {
+        let saved = self.save_all();
+        self.status_toast = Some((
+            if saved > 0 {
+                format!("Saved {saved} modified chunk(s) to HDD")
+            } else {
+                "World saved (up to date)".into()
+            },
+            2.5,
+        ));
+    }
+
+    fn handle_pause_action(&mut self, action: PauseAction) {
+        match action {
+            PauseAction::Resume => {
+                self.overlay = OverlayMode::None;
+                self.set_mouse_captured(true);
+            }
+            PauseAction::RenderDistDown => {
+                self.render_distance = (self.render_distance - 1).max(3);
+            }
+            PauseAction::RenderDistUp => {
+                self.render_distance = (self.render_distance + 1).min(10);
+            }
+            PauseAction::CycleTimePreset => {
+                self.time_of_day = if self.time_of_day < 0.35 {
+                    0.48
+                } else if self.time_of_day < 0.70 {
+                    0.75
+                } else {
+                    0.22
+                };
+            }
+            PauseAction::ToggleDayCycle => {
+                self.day_cycle_enabled = !self.day_cycle_enabled;
+            }
+            PauseAction::SaveWorld => {
+                self.trigger_save();
+            }
+            PauseAction::Quit => {
+                self.save_all();
+                window::quit();
+            }
+        }
+    }
+}
+
+impl EventHandler for RustCraft {
+    fn update(&mut self) {
+        let now = Instant::now();
+        let raw_dt = now.duration_since(self.last_frame).as_secs_f32();
+        self.last_frame = now;
+        let dt = raw_dt.clamp(0.0005, 0.05);
+
+        self.elapsed_time += dt;
+        self.hurt_flash = (self.hurt_flash - dt).max(0.0);
+        self.attack_cd = (self.attack_cd - dt).max(0.0);
+        if raw_dt > 0.0001 {
+            let inst_fps = (1.0 / raw_dt).min(999.0);
+            self.fps_smooth += (inst_fps - self.fps_smooth) * 0.1;
+            self.frame_ms_smooth += (raw_dt * 1000.0 - self.frame_ms_smooth) * 0.1;
+        }
+
+        if let Some((_, ttl)) = &mut self.status_toast {
+            *ttl -= dt;
+            if *ttl <= 0.0 {
+                self.status_toast = None;
+            }
+        }
+
+        if self.overlay == OverlayMode::None {
+            if self.day_cycle_enabled {
+                self.time_of_day = (self.time_of_day + dt / 480.0) % 1.0;
+            }
+            self.player.update(dt, &self.world);
+
+            // Survival: fall damage, slow regeneration, mobs.
+            let fall = std::mem::take(&mut self.player.fall_damage);
+            if fall > 0.0 {
+                self.damage_player(fall);
+            }
+            self.regen_timer += dt;
+            if self.regen_timer >= 4.0 && self.health < 20.0 {
+                self.health = (self.health + 1.0).min(20.0);
+                self.regen_timer = 0.0;
+            }
+            let (_, sun, _) = self.sky_lighting_params();
+            let (night, day) = (sun <= 0.45, sun >= 0.9);
+            let p = self.player.position;
+            let events = self.mobs.update(dt, &self.world, [p.x, p.y, p.z], night, day);
+            if events.player_damage > 0.0 {
+                self.damage_player(events.player_damage);
+            }
+            for exp in events.explosions {
+                let ex = exp[0].floor() as i32;
+                let ey = exp[1].floor() as i32;
+                let ez = exp[2].floor() as i32;
+                for dy in -2..=2 {
+                    for dz in -2..=2 {
+                        for dx in -2..=2 {
+                            if dx * dx + dy * dy + dz * dz <= 5 {
+                                let (bx, by, bz) = (ex + dx, ey + dy, ez + dz);
+                                let b = self.world.get_block(bx, by, bz);
+                                if b.is_breakable() && b != block::BlockId::Obsidian {
+                                    self.world.break_block(bx, by, bz);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.remesh_after_edit(ex, ey, ez);
+                self.rebuild_dirty_subchunks(8);
+            }
+
+            // Hold-to-mine (with break time + delay) / hold-to-place repeat
+            self.update_mining(dt);
+            self.place_cooldown = (self.place_cooldown - dt).max(0.0);
+            if self.player.mouse_captured && self.rmb_held && self.place_cooldown <= 0.0 {
+                self.place_action();
+                self.place_cooldown = 0.20;
+            }
+        }
+
+        let unloaded = self
+            .world
+            .request_chunks_around(self.player.position, self.render_distance);
+        for (cx, cz) in unloaded {
+            for sy in 0..SUBCHUNKS_PER_COL {
+                self.delete_subchunk_gpu((cx, sy, cz));
+            }
+        }
+
+        // Budget GPU mesh uploads to max 3 subchunks per frame for stutter-free movement on i3.
+        self.rebuild_dirty_subchunks(3);
+    }
+
+    fn draw(&mut self) {
+        let (sw, sh) = window::screen_size();
+        let aspect = sw / sh.max(1.0);
+        let far = (self.render_distance as f32 + 2.0) * 16.0;
+        let projection = Mat4::perspective_rh_gl(self.player.current_fov.to_radians(), aspect, 0.1, far);
+        let view = self.player.get_view_matrix();
+        let vp = projection * view;
+        let frustum = Frustum::from_view_proj(vp);
+
+        let (sky_rgb, sun_intensity, sun_dir) = self.sky_lighting_params();
+        let (clear_rgb, fog_start, fog_end) = if self.player.eyes_in_water {
+            ([0.07, 0.24, 0.48], 2.0, 26.0)
+        } else {
+            let fe = (self.render_distance as f32 * 16.0 - 6.0).max(24.0);
+            (sky_rgb, fe * 0.58, fe)
+        };
+
+        self.ctx
+            .begin_default_pass(PassAction::clear_color(clear_rgb[0], clear_rgb[1], clear_rgb[2], 1.0));
+
+        // 1. Sky pass: Sun & Moon quads
+        if !self.player.eyes_in_water {
+            let mut sky_view = view;
+            sky_view.w_axis = Vec4::new(0.0, 0.0, 0.0, 1.0);
+            self.ctx.apply_pipeline(&self.sky_pipeline);
+            self.ctx.apply_bindings(&self.sky_bindings);
+
+            // Sun
+            let sun_pos = sun_dir * 40.0;
+            let sun_rot = Mat4::look_at_rh(sun_pos, Vec3::ZERO, Vec3::Y).inverse();
+            let sun_mvp = projection * sky_view * sun_rot * Mat4::from_scale(Vec3::splat(3.8));
+            self.ctx.apply_uniforms(UniformsSource::table(&LineUniforms {
+                mvp: sun_mvp,
+                line_color: [1.0, 0.94, 0.68, 1.0],
+            }));
+            self.ctx.draw(0, 6, 1);
+
+            // Moon
+            let moon_pos = -sun_dir * 40.0;
+            let moon_rot = Mat4::look_at_rh(moon_pos, Vec3::ZERO, Vec3::Y).inverse();
+            let moon_mvp = projection * sky_view * moon_rot * Mat4::from_scale(Vec3::splat(2.7));
+            self.ctx.apply_uniforms(UniformsSource::table(&LineUniforms {
+                mvp: moon_mvp,
+                line_color: [0.85, 0.90, 1.0, 1.0],
+            }));
+            self.ctx.draw(0, 6, 1);
+        }
+
+        let eye = self.player.eye_position();
+        let max_dist_sq = (self.render_distance as f32 * 16.0 + 16.0).powi(2);
+
+        // Collect frustum-visible subchunks once for both opaque and translucent passes.
+        let mut visible_keys: Vec<(f32, (i32, usize, i32))> = Vec::with_capacity(self.subchunk_gpu.len());
+        for (&(cx, sy, cz), _) in &self.subchunk_gpu {
+            let ox = (cx * CHUNK_SIZE) as f32;
+            let oy = (sy as i32 * SUBCHUNK_SIZE) as f32;
+            let oz = (cz * CHUNK_SIZE) as f32;
+            let min = vec3(ox, oy, oz);
+            let max = min + Vec3::splat(16.0);
+            let center = min + Vec3::splat(8.0);
+            let dx = center.x - eye.x;
+            let dz = center.z - eye.z;
+            let d2 = dx * dx + dz * dz;
+            if d2 <= max_dist_sq && frustum.intersects_aabb(min, max) {
+                visible_keys.push((d2, (cx, sy, cz)));
+            }
+        }
+
+        // 2. Opaque & alpha-cutout world pass (front-to-back reduces overdraw on 128 MB GPU!)
+        visible_keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.ctx.apply_pipeline(&self.opaque_pipeline);
+        for &(_, key) in &visible_keys {
+            if let Some(gpu) = self.subchunk_gpu.get(&key) {
+                if let Some(m) = &gpu.opaque {
+                    let offset = [
+                        (key.0 * CHUNK_SIZE) as f32,
+                        (key.1 as i32 * SUBCHUNK_SIZE) as f32,
+                        (key.2 * CHUNK_SIZE) as f32,
+                    ];
+                    self.ctx.apply_bindings(&m.bindings);
+                    self.ctx.apply_uniforms(UniformsSource::table(&ChunkUniforms {
+                        mvp: vp,
+                        chunk_offset: offset,
+                        _pad0: 0.0,
+                        camera_pos: [eye.x, eye.y, eye.z],
+                        time: self.elapsed_time,
+                        fog_color: clear_rgb,
+                        sun_intensity,
+                        fog_start,
+                        fog_end,
+                    }));
+                    self.ctx.draw(0, m.index_count, 1);
+                }
+            }
+        }
+
+        // 2b. Mobs (PNG-textured animated boxes, depth-tested against terrain)
+        self.ctx.apply_pipeline(&self.mob_pipeline);
+        self.ctx.apply_bindings(&self.mob_bindings);
+        let mob_light = sun_intensity.max(0.35);
+        for m in &self.mobs.list {
+            let (dx, dz) = (m.pos[0] - eye.x, m.pos[2] - eye.z);
+            if dx * dx + dz * dz > 70.0 * 70.0 {
+                continue;
+            }
+            let swell = if m.kind == mobs::MobKind::Creeper && m.fuse > 0.0 {
+                1.0 + (m.fuse * 0.24) * (1.0 + 0.15 * (m.fuse * 20.0).sin())
+            } else {
+                1.0
+            };
+            let base = Mat4::from_translation(vec3(m.pos[0], m.pos[1], m.pos[2]))
+                * Mat4::from_rotation_y(m.yaw)
+                * Mat4::from_scale(vec3(m.scale * swell, m.scale * swell, m.scale * swell));
+            let flash = if m.hurt > 0.0 {
+                [1.0, 0.35, 0.35, 0.45]
+            } else if m.kind == mobs::MobKind::Creeper && m.fuse > 0.0 && ((m.fuse * 10.0) as i32) % 2 == 0 {
+                [1.0, 1.0, 1.0, 0.72]
+            } else {
+                [mob_light, mob_light, mob_light, 0.0]
+            };
+
+            let swing = m.walk_phase.sin() * 0.45;
+            for part in mobs::parts(m.kind) {
+                let anim_rot = match part.anim {
+                    mobs::LimbAnim::Static => Mat4::IDENTITY,
+                    mobs::LimbAnim::LegA | mobs::LimbAnim::ArmB => Mat4::from_rotation_x(swing),
+                    mobs::LimbAnim::LegB | mobs::LimbAnim::ArmA => Mat4::from_rotation_x(-swing),
+                    mobs::LimbAnim::WingL => Mat4::from_rotation_z((self.elapsed_time * 18.0).sin() * 0.45),
+                    mobs::LimbAnim::WingR => Mat4::from_rotation_z(-(self.elapsed_time * 18.0).sin() * 0.45),
+                };
+                let model = base
+                    * Mat4::from_translation(vec3(part.center[0], part.center[1], part.center[2]))
+                    * anim_rot
+                    * Mat4::from_scale(vec3(part.size[0], part.size[1], part.size[2]));
+                self.ctx.apply_uniforms(UniformsSource::table(&MobUniforms {
+                    mvp: vp * model,
+                    uv_rect: mobs::part_uv_rect(m.kind, part.quadrant),
+                    tint: flash,
+                }));
+                self.ctx.draw(0, self.mob_index_count, 1);
+            }
+        }
+
+        // 2c. Skeleton/Stray bone-arrow projectiles
+        for pr in &self.mobs.projectiles {
+            let model = Mat4::from_translation(vec3(pr.pos[0], pr.pos[1], pr.pos[2]))
+                * Mat4::from_scale(vec3(0.14, 0.14, 0.42));
+            self.ctx.apply_uniforms(UniformsSource::table(&MobUniforms {
+                mvp: vp * model,
+                uv_rect: mobs::part_uv_rect(mobs::MobKind::Skeleton, 0),
+                tint: [mob_light, mob_light, mob_light, 0.0],
+            }));
+            self.ctx.draw(0, self.mob_index_count, 1);
+        }
+
+        // 3. Translucent pass (Water & Ice, back-to-front)
+        self.ctx.apply_pipeline(&self.trans_pipeline);
+        for &(_, key) in visible_keys.iter().rev() {
+            if let Some(gpu) = self.subchunk_gpu.get(&key) {
+                if let Some(m) = &gpu.trans {
+                    let offset = [
+                        (key.0 * CHUNK_SIZE) as f32,
+                        (key.1 as i32 * SUBCHUNK_SIZE) as f32,
+                        (key.2 * CHUNK_SIZE) as f32,
+                    ];
+                    self.ctx.apply_bindings(&m.bindings);
+                    self.ctx.apply_uniforms(UniformsSource::table(&ChunkUniforms {
+                        mvp: vp,
+                        chunk_offset: offset,
+                        _pad0: 0.0,
+                        camera_pos: [eye.x, eye.y, eye.z],
+                        time: self.elapsed_time,
+                        fog_color: clear_rgb,
+                        sun_intensity,
+                        fog_start,
+                        fog_end,
+                    }));
+                    self.ctx.draw(0, m.index_count, 1);
+                }
+            }
+        }
+
+        // 4. Targeted block wireframe
+        let ray_hit = self.world.raycast(eye, self.player.get_direction());
+        let mine_frac = self.miner.fraction();
+        if let Some(hit) = &ray_hit {
+            self.ctx.apply_pipeline(&self.line_pipeline);
+            self.ctx.apply_bindings(&self.selection_bindings);
+            let model = Mat4::from_translation(vec3(
+                hit.block.0 as f32,
+                hit.block.1 as f32,
+                hit.block.2 as f32,
+            ));
+            self.ctx.apply_uniforms(UniformsSource::table(&LineUniforms {
+                mvp: vp * model,
+                line_color: [0.08 + 0.8 * mine_frac, 0.08, 0.10, 1.0],
+            }));
+            self.ctx.draw(0, 24, 1);
+            if mine_frac > 0.0 {
+                // Shrinking-gap inner cube = break progress feedback.
+                let inner = Mat4::from_translation(vec3(0.5, 0.5, 0.5))
+                    * Mat4::from_scale(Vec3::splat(0.08 + 0.92 * mine_frac))
+                    * Mat4::from_translation(vec3(-0.5, -0.5, -0.5));
+                self.ctx.apply_uniforms(UniformsSource::table(&LineUniforms {
+                    mvp: vp * model * inner,
+                    line_color: [0.95, 0.15, 0.1, 1.0],
+                }));
+                self.ctx.draw(0, 24, 1);
+            }
+        }
+
+        // 5. 2D HUD & Overlays
+        self.ui_batch.clear();
+        if self.player.eyes_in_water {
+            self.ui_batch.rect(0.0, 0.0, sw, sh, [28, 78, 156, 72]);
+        }
+
+        if self.hurt_flash > 0.0 {
+            let a = (self.hurt_flash / 0.3 * 110.0) as u8;
+            self.ui_batch.rect(0.0, 0.0, sw, sh, [200, 20, 20, a]);
+        }
+
+        if self.overlay == OverlayMode::None {
+            draw_crosshair(&mut self.ui_batch, sw, sh);
+            let frac = self.miner.fraction();
+            if frac > 0.0 {
+                let (bx, by) = ((sw * 0.5 - 22.0).round(), (sh * 0.5 + 18.0).round());
+                self.ui_batch.rect(bx - 1.0, by - 1.0, 46.0, 6.0, [10, 10, 12, 200]);
+                self.ui_batch.rect(bx, by, 44.0 * frac, 4.0, [240, 70, 50, 255]);
+            }
+        }
+
+        draw_hotbar(&mut self.ui_batch, sw, sh, &self.inventory, self.selected_slot);
+        draw_hearts(&mut self.ui_batch, sw, sh, self.health);
+
+        if self.show_debug {
+            let p = self.player.position;
+            let pcx = (p.x.floor() as i32).div_euclid(CHUNK_SIZE);
+            let pcz = (p.z.floor() as i32).div_euclid(CHUNK_SIZE);
+            let mode = if self.player.flying {
+                "FLY"
+            } else if self.player.in_water {
+                "SWIM"
+            } else if self.player.sneak_held {
+                "SNEAK"
+            } else if self.player.sprint_held && self.player.forward {
+                "SPRINT"
+            } else {
+                "WALK"
+            };
+            let target_str = match &ray_hit {
+                Some(h) => format!(
+                    "{} @ ({}, {}, {})",
+                    h.hit_block.name(),
+                    h.block.0,
+                    h.block.1,
+                    h.block.2
+                ),
+                None => "None".into(),
+            };
+            let vram_mb = self.total_mesh_bytes as f32 / (1024.0 * 1024.0);
+            let lines = [
+                format!("RustCraft (Low-Spec Edition)  FPS: {:.0} ({:.1} ms)", self.fps_smooth, self.frame_ms_smooth),
+                format!("XYZ: {:.2} / {:.2} / {:.2}  Chunk: ({}, {})  Mode: {}", p.x, p.y, p.z, pcx, pcz, mode),
+                format!("Target: {}", target_str),
+                format!(
+                    "Cols: {}  Subchunks: {}  Mobs: {}  VRAM: {:.2} MB  View: {} ch",
+                    self.world.chunks.len(),
+                    self.subchunk_gpu.len(),
+                    self.mobs.list.len(),
+                    vram_mb,
+                    self.render_distance
+                ),
+                format!(
+                    "Time: {} ({:.0}%)  [F] Fly  [Ctrl] Sprint  [Shift] Sneak  [F5] Save",
+                    self.time_label(),
+                    self.time_of_day * 100.0
+                ),
+            ];
+            let box_h = lines.len() as f32 * 18.0 + 12.0;
+            self.ui_batch.rect(8.0, 8.0, 560.0, box_h, [14, 16, 22, 175]);
+            for (i, line) in lines.iter().enumerate() {
+                self.ui_batch.text_shadow(16.0, 15.0 + i as f32 * 18.0, 1.8, line, [235, 240, 248, 255]);
+            }
+        } else {
+            let hint = if self.player.mouse_captured {
+                "WASD Move | Space Jump/Up | F Fly | E Inv | C Craft | F3 Info | Esc Menu"
+            } else {
+                "Click game to capture mouse | E Inventory | F3 Info | Esc Menu"
+            };
+            self.ui_batch.rect(8.0, 8.0, 530.0, 24.0, [14, 16, 22, 140]);
+            self.ui_batch.text_shadow(14.0, 14.0, 1.6, hint, [235, 240, 248, 240]);
+        }
+
+        if let Some((msg, _)) = &self.status_toast {
+            let tw = ui::text_pixel_width(msg, 1.8);
+            self.ui_batch
+                .rect((sw - tw) * 0.5 - 10.0, 42.0, tw + 20.0, 26.0, [16, 20, 28, 200]);
+            self.ui_batch
+                .text_shadow((sw - tw) * 0.5, 49.0, 1.8, msg, [165, 245, 175, 255]);
+        }
+
+        match self.overlay {
+            OverlayMode::Inventory => {
+                let side = self.craft_grid_side();
+                let output = crafting::match_grid(&self.craft_grid, side).map(|(_, b, n)| (b, n));
+                draw_crafting_inventory(
+                    &mut self.ui_batch,
+                    sw,
+                    sh,
+                    self.mouse_x,
+                    self.mouse_y,
+                    &self.inventory,
+                    &self.craft_grid,
+                    output,
+                    &self.cursor,
+                    self.selected_slot,
+                    self.craft_table,
+                    self.show_recipe_book,
+                    self.recipe_craftable_only,
+                    self.recipe_page,
+                );
+            }
+            OverlayMode::PauseMenu => {
+                let time_lbl = self.time_label();
+                draw_pause_menu(
+                    &mut self.ui_batch,
+                    sw,
+                    sh,
+                    self.mouse_x,
+                    self.mouse_y,
+                    self.render_distance,
+                    self.day_cycle_enabled,
+                    time_lbl,
+                );
+            }
+            OverlayMode::None => {}
+        }
+
+        if !self.ui_batch.indices.is_empty() {
+            self.ctx
+                .buffer_update(self.ui_vb, BufferSource::slice(&self.ui_batch.vertices));
+            self.ctx
+                .buffer_update(self.ui_ib, BufferSource::slice(&self.ui_batch.indices));
+
+            let ortho = Mat4::orthographic_rh_gl(0.0, sw, sh, 0.0, -1.0, 1.0);
+            self.ctx.apply_pipeline(&self.ui_pipeline);
+            self.ctx.apply_bindings(&self.ui_bindings);
+            self.ctx
+                .apply_uniforms(UniformsSource::table(&UiUniforms { mvp: ortho }));
+            self.ctx.draw(0, self.ui_batch.indices.len() as i32, 1);
+        }
+
+        self.ctx.end_render_pass();
+        self.ctx.commit_frame();
+    }
+
+    fn key_down_event(&mut self, key: KeyCode, mods: KeyMods, repeat: bool) {
+        self.shift_held = mods.shift;
+        if matches!(key, KeyCode::LeftShift | KeyCode::RightShift) {
+            self.shift_held = true;
+        }
+        if !repeat {
+            match key {
+                KeyCode::Escape => {
+                    match self.overlay {
+                        OverlayMode::None => {
+                            self.overlay = OverlayMode::PauseMenu;
+                            self.set_mouse_captured(false);
+                        }
+                        OverlayMode::Inventory => self.close_inventory(),
+                        OverlayMode::PauseMenu => self.close_overlay(),
+                    }
+                    return;
+                }
+                KeyCode::C => {
+                    match self.overlay {
+                        OverlayMode::None => self.open_crafting(false, true),
+                        OverlayMode::Inventory => {
+                            self.show_recipe_book = !self.show_recipe_book;
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                KeyCode::E => {
+                    match self.overlay {
+                        OverlayMode::None => self.open_crafting(false, true),
+                        OverlayMode::Inventory => self.close_inventory(),
+                        OverlayMode::PauseMenu => {}
+                    }
+                    return;
+                }
+                KeyCode::F3 => {
+                    self.show_debug = !self.show_debug;
+                    return;
+                }
+                KeyCode::F5 => {
+                    self.trigger_save();
+                    return;
+                }
+                KeyCode::T => {
+                    self.time_of_day = (self.time_of_day + 0.125) % 1.0;
+                    return;
+                }
+                KeyCode::F => {
+                    if self.overlay == OverlayMode::None {
+                        self.player.flying = !self.player.flying;
+                        self.player.velocity.y = 0.0;
+                    }
+                    return;
+                }
+                KeyCode::Equal | KeyCode::KpAdd => {
+                    self.render_distance = (self.render_distance + 1).min(10);
+                    return;
+                }
+                KeyCode::Minus | KeyCode::KpSubtract => {
+                    self.render_distance = (self.render_distance - 1).max(3);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // Hotbar keys always work (even inside the inventory)
+        match key {
+            KeyCode::Key1 => self.selected_slot = 0,
+            KeyCode::Key2 => self.selected_slot = 1,
+            KeyCode::Key3 => self.selected_slot = 2,
+            KeyCode::Key4 => self.selected_slot = 3,
+            KeyCode::Key5 => self.selected_slot = 4,
+            KeyCode::Key6 => self.selected_slot = 5,
+            KeyCode::Key7 => self.selected_slot = 6,
+            KeyCode::Key8 => self.selected_slot = 7,
+            KeyCode::Key9 => self.selected_slot = 8,
+            _ => {}
+        }
+
+        if self.overlay != OverlayMode::None {
+            return;
+        }
+
+        match key {
+            KeyCode::W => self.player.forward = true,
+            KeyCode::S => self.player.backward = true,
+            KeyCode::A => self.player.left = true,
+            KeyCode::D => self.player.right = true,
+            KeyCode::Space => {
+                if !repeat {
+                    if self.elapsed_time - self.last_space_press < 0.28 {
+                        self.player.flying = !self.player.flying;
+                        self.player.velocity.y = 0.0;
+                        self.last_space_press = -10.0;
+                    } else {
+                        self.last_space_press = self.elapsed_time;
+                    }
+                }
+                self.player.jump_held = true;
+            }
+            KeyCode::Left => self.player.look_left = true,
+            KeyCode::Right => self.player.look_right = true,
+            KeyCode::Up => self.player.look_up = true,
+            KeyCode::Down => self.player.look_down = true,
+            KeyCode::LeftControl | KeyCode::RightControl => self.player.sprint_held = true,
+            KeyCode::LeftShift | KeyCode::RightShift => self.player.sneak_held = true,
+            _ => {}
+        }
+    }
+
+    fn key_up_event(&mut self, key: KeyCode, mods: KeyMods) {
+        self.shift_held = mods.shift;
+        if matches!(key, KeyCode::LeftShift | KeyCode::RightShift) {
+            self.shift_held = false;
+        }
+        match key {
+            KeyCode::W => self.player.forward = false,
+            KeyCode::S => self.player.backward = false,
+            KeyCode::A => self.player.left = false,
+            KeyCode::D => self.player.right = false,
+            KeyCode::Space => self.player.jump_held = false,
+            KeyCode::Left => self.player.look_left = false,
+            KeyCode::Right => self.player.look_right = false,
+            KeyCode::Up => self.player.look_up = false,
+            KeyCode::Down => self.player.look_down = false,
+            KeyCode::LeftControl | KeyCode::RightControl => self.player.sprint_held = false,
+            KeyCode::LeftShift | KeyCode::RightShift => self.player.sneak_held = false,
+            _ => {}
+        }
+    }
+
+    fn mouse_motion_event(&mut self, x: f32, y: f32) {
+        self.mouse_x = x;
+        self.mouse_y = y;
+    }
+
+    fn mouse_button_down_event(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.mouse_x = x;
+        self.mouse_y = y;
+        let (sw, sh) = window::screen_size();
+
+        if self.overlay == OverlayMode::Inventory {
+            let right = button == MouseButton::Right;
+            if button != MouseButton::Left && !right {
+                return;
+            }
+            let filtered = filtered_recipe_indices(
+                &self.inventory,
+                self.craft_table,
+                self.recipe_craftable_only,
+            );
+            let layout = craft_inv_layout(
+                sw,
+                sh,
+                self.craft_table,
+                self.show_recipe_book,
+                &filtered,
+                self.recipe_page,
+            );
+
+            let inside_main = layout.main_panel.contains(x, y);
+            let inside_book = layout
+                .book_panel
+                .as_ref()
+                .is_some_and(|bp| bp.contains(x, y));
+            if !inside_main && !inside_book {
+                if !right {
+                    self.close_inventory();
+                }
+                return;
+            }
+
+            if !right && layout.book_toggle_btn.contains(x, y) {
+                self.show_recipe_book = !self.show_recipe_book;
+                return;
+            }
+            if !right && layout.clear_grid_btn.contains(x, y) {
+                crafting::return_grid_to_inventory(&mut self.inventory, &mut self.craft_grid);
+                return;
+            }
+
+            // Recipe book controls
+            if let Some(fb) = &layout.filter_btn {
+                if !right && fb.contains(x, y) {
+                    self.recipe_craftable_only = !self.recipe_craftable_only;
+                    self.recipe_page = 0;
+                    return;
+                }
+            }
+            let total_pages = filtered.len().max(1).div_ceil(RECIPE_PAGE_SIZE);
+            if let Some(pb) = &layout.prev_page_btn {
+                if !right && pb.contains(x, y) {
+                    self.recipe_page = if self.recipe_page == 0 {
+                        total_pages - 1
+                    } else {
+                        self.recipe_page - 1
+                    };
+                    return;
+                }
+            }
+            if let Some(nb) = &layout.next_page_btn {
+                if !right && nb.contains(x, y) {
+                    self.recipe_page = (self.recipe_page + 1) % total_pages;
+                    return;
+                }
+            }
+            for &(rec_idx, ref rect) in &layout.recipe_rows {
+                if !right && rect.contains(x, y) {
+                    let side = layout.grid_side;
+                    let rec = &crafting::RECIPES[rec_idx];
+                    if !crafting::autofill_recipe(&mut self.inventory, &mut self.craft_grid, rec, side) {
+                        self.status_toast = Some(("Missing ingredients (or inventory full)".into(), 1.4));
+                    }
+                    return;
+                }
+            }
+
+            // Output slot click
+            if layout.output_slot.contains(x, y) {
+                let side = layout.grid_side;
+                if let Some((_, out_b, out_n)) = crafting::match_grid(&self.craft_grid, side) {
+                    if self.shift_held || right {
+                        let batches = crafting::max_grid_batches(&self.craft_grid, side);
+                        let mut crafted = 0u16;
+                        for _ in 0..batches {
+                            if self.inventory.can_add(out_b, out_n) {
+                                self.inventory.add(out_b, out_n);
+                                crafting::consume_grid_batches(&mut self.craft_grid, side, 1);
+                                crafted += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if crafted == 0 {
+                            self.status_toast = Some(("Inventory full!".into(), 1.2));
+                        }
+                    } else {
+                        let can_take = match self.cursor {
+                            None => true,
+                            Some((cb, cc)) => cb == out_b && cc + out_n <= inventory::MAX_STACK,
+                        };
+                        if can_take {
+                            crafting::consume_grid_batches(&mut self.craft_grid, side, 1);
+                            self.cursor = match self.cursor {
+                                None => Some((out_b, out_n)),
+                                Some((cb, cc)) => Some((cb, cc + out_n)),
+                            };
+                        }
+                    }
+                }
+                return;
+            }
+
+            // Crafting grid input slots
+            if let Some(i) = layout.grid_slots.iter().position(|r| r.contains(x, y)) {
+                crafting::click_grid_slot(&mut self.craft_grid[i], right, &mut self.cursor);
+                return;
+            }
+
+            // Inventory slots (with left, right split/place, and Shift+Click quick-move)
+            if let Some(i) = layout.inv_slots.iter().position(|r| r.contains(x, y)) {
+                if self.shift_held && !right {
+                    self.inventory.quick_move(i);
+                } else {
+                    self.inventory.click_slot(i, right, &mut self.cursor);
+                }
+            }
+            return;
+        }
+
+        if self.overlay == OverlayMode::PauseMenu {
+            if button == MouseButton::Left {
+                let (_, buttons) = pause_menu_buttons(
+                    sw,
+                    sh,
+                    self.render_distance,
+                    self.day_cycle_enabled,
+                    self.time_label(),
+                );
+                for btn in buttons {
+                    if btn.rect.contains(x, y) {
+                        self.handle_pause_action(btn.id);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
+        if !self.player.mouse_captured {
+            if button == MouseButton::Left {
+                self.set_mouse_captured(true);
+            }
+            return;
+        }
+
+        match button {
+            MouseButton::Left => {
+                if !self.attack_click() {
+                    self.lmb_held = true;
+                }
+            }
+            MouseButton::Right => {
+                self.rmb_held = true;
+                self.place_action();
+                self.place_cooldown = 0.22;
+            }
+            MouseButton::Middle => {
+                // Survival: only jump to a hotbar slot that already holds this block.
+                let eye = self.player.eye_position();
+                if let Some(hit) = self.world.raycast(eye, self.player.get_direction()) {
+                    if let Some(slot) = (0..9).find(|&i| self.inventory.block_in(i) == Some(hit.hit_block)) {
+                        self.selected_slot = slot;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_button_up_event(&mut self, button: MouseButton, _x: f32, _y: f32) {
+        match button {
+            MouseButton::Left => {
+                self.lmb_held = false;
+                self.miner.reset();
+            }
+            MouseButton::Right => self.rmb_held = false,
+            _ => {}
+        }
+    }
+
+    fn mouse_wheel_event(&mut self, _x: f32, y: f32) {
+        if y > 0.0 {
+            self.selected_slot = (self.selected_slot + 8) % 9;
+        } else if y < 0.0 {
+            self.selected_slot = (self.selected_slot + 1) % 9;
+        }
+    }
+
+    fn raw_mouse_motion(&mut self, dx: f32, dy: f32) {
+        if self.player.mouse_captured && self.overlay == OverlayMode::None {
+            self.player.look_around(dx, dy);
+        }
+    }
+
+    fn window_minimized_event(&mut self) {
+        self.set_mouse_captured(false);
+    }
+
+    fn quit_requested_event(&mut self) {
+        if let Some((b, n)) = self.cursor.take() {
+            self.inventory.add(b, n);
+        }
+        crafting::return_grid_to_inventory(&mut self.inventory, &mut self.craft_grid);
+        self.save_all();
+    }
+}
+
+fn main() {
+    miniquad::start(
+        conf::Conf {
+            window_title: "RustCraft".to_string(),
+            window_width: 1024,
+            window_height: 640,
+            high_dpi: false,
+            ..Default::default()
+        },
+        || Box::new(RustCraft::new()),
+    );
+}
