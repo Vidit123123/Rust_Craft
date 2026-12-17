@@ -1055,8 +1055,9 @@ impl RustCraft {
 
     fn save_all(&mut self) -> usize {
         self.inventory.save(&PathBuf::from(INVENTORY_PATH));
-        if let Some(parent) = PathBuf::from(HUNGER_PATH).parent() { let _ = std::fs::create_dir_all(parent); }
-        let _ = std::fs::write(HUNGER_PATH, self.hunger.to_le_bytes());
+        let hunger_path = PathBuf::from(HUNGER_PATH);
+        if let Some(parent) = hunger_path.parent() { let _ = std::fs::create_dir_all(parent); }
+        let _ = std::fs::write(&hunger_path, self.hunger.to_le_bytes());
         self.world.save_all_modified()
     }
 
