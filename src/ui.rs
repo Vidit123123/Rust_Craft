@@ -454,6 +454,48 @@ pub fn craft_inv_layout(
     }
 }
 
+pub fn chest_storage_layout(sw: f32, sh: f32) -> (UiRect, Vec<UiRect>, Vec<UiRect>) {
+    let slot = 42.0;
+    let gap = 6.0;
+    let panel_w = 9.0 * slot + 8.0 * gap + 40.0;
+    let panel_h = 500.0;
+    let px = (sw - panel_w) * 0.5;
+    let py = (sh - panel_h) * 0.5;
+    let chest_slots = (0..27).map(|i| UiRect {
+        x: px + 20.0 + (i % 9) as f32 * (slot + gap),
+        y: py + 68.0 + (i / 9) as f32 * (slot + gap),
+        w: slot, h: slot,
+    }).collect();
+    let player_slots = (0..36).map(|i| UiRect {
+        x: px + 20.0 + (i % 9) as f32 * (slot + gap),
+        y: py + 282.0 + (i / 9) as f32 * (slot + gap),
+        w: slot, h: slot,
+    }).collect();
+    (UiRect { x: px, y: py, w: panel_w, h: panel_h }, chest_slots, player_slots)
+}
+
+pub fn draw_chest_storage(
+    ui: &mut UiBatch, sw: f32, sh: f32, mx: f32, my: f32,
+    chest: &Inventory, player: &Inventory, cursor: &Option<Stack>,
+) {
+    ui.rect(0.0, 0.0, sw, sh, [0, 0, 0, 155]);
+    let (panel, chest_slots, player_slots) = chest_storage_layout(sw, sh);
+    ui.rect(panel.x, panel.y, panel.w, panel.h, [26, 29, 36, 248]);
+    ui.rect_outline(panel.x, panel.y, panel.w, panel.h, 2.0, [150, 126, 88, 245]);
+    ui.text_shadow(panel.x + 18.0, panel.y + 16.0, 2.0, "CHEST", [250, 224, 170, 255]);
+    for (i, rect) in chest_slots.iter().enumerate() {
+        draw_item_slot(ui, rect, chest.slots[i], rect.contains(mx, my), false);
+    }
+    ui.text_shadow(panel.x + 18.0, panel.y + 252.0, 1.6, "INVENTORY", [230, 235, 245, 255]);
+    for (i, rect) in player_slots.iter().enumerate() {
+        draw_item_slot(ui, rect, player.slots[i], rect.contains(mx, my), false);
+    }
+    if let Some((b, n)) = cursor {
+        let rect = UiRect { x: mx - 18.0, y: my - 18.0, w: 36.0, h: 36.0 };
+        draw_item_slot(ui, &rect, Some((*b, *n)), false, true);
+    }
+}
+
 pub fn draw_item_slot(ui: &mut UiBatch, rect: &UiRect, stack: Option<Stack>, hovered: bool, selected: bool) {
     let bg = if hovered { [80, 94, 118, 245] } else { [46, 52, 62, 235] };
     ui.rect(rect.x, rect.y, rect.w, rect.h, bg);
