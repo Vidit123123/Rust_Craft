@@ -107,6 +107,19 @@ pub enum BlockId {
     CookedBeef = 102,
     RawMutton = 103,
     CookedMutton = 104,
+    Chest = 105,
+    LeatherHelmet = 106,
+    LeatherChestplate = 107,
+    LeatherLeggings = 108,
+    LeatherBoots = 109,
+    IronHelmet = 110,
+    IronChestplate = 111,
+    IronLeggings = 112,
+    IronBoots = 113,
+    DiamondHelmet = 114,
+    DiamondChestplate = 115,
+    DiamondLeggings = 116,
+    DiamondBoots = 117,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -228,6 +241,19 @@ impl BlockId {
             102 => Self::CookedBeef,
             103 => Self::RawMutton,
             104 => Self::CookedMutton,
+            105 => Self::Chest,
+            106 => Self::LeatherHelmet,
+            107 => Self::LeatherChestplate,
+            108 => Self::LeatherLeggings,
+            109 => Self::LeatherBoots,
+            110 => Self::IronHelmet,
+            111 => Self::IronChestplate,
+            112 => Self::IronLeggings,
+            113 => Self::IronBoots,
+            114 => Self::DiamondHelmet,
+            115 => Self::DiamondChestplate,
+            116 => Self::DiamondLeggings,
+            117 => Self::DiamondBoots,
             _ => Self::Air,
         }
     }
@@ -310,6 +336,9 @@ impl BlockId {
                 | Self::CookedBeef
                 | Self::RawMutton
                 | Self::CookedMutton
+                | Self::LeatherHelmet | Self::LeatherChestplate | Self::LeatherLeggings | Self::LeatherBoots
+                | Self::IronHelmet | Self::IronChestplate | Self::IronLeggings | Self::IronBoots
+                | Self::DiamondHelmet | Self::DiamondChestplate | Self::DiamondLeggings | Self::DiamondBoots
         )
     }
 
@@ -601,6 +630,19 @@ impl BlockId {
             Self::CookedBeef => 108,
             Self::RawMutton => 109,
             Self::CookedMutton => 110,
+            Self::Chest => 111,
+            Self::LeatherHelmet => 112,
+            Self::LeatherChestplate => 113,
+            Self::LeatherLeggings => 114,
+            Self::LeatherBoots => 115,
+            Self::IronHelmet => 116,
+            Self::IronChestplate => 117,
+            Self::IronLeggings => 118,
+            Self::IronBoots => 119,
+            Self::DiamondHelmet => 120,
+            Self::DiamondChestplate => 121,
+            Self::DiamondLeggings => 122,
+            Self::DiamondBoots => 123,
         }
     }
 
@@ -617,6 +659,30 @@ impl BlockId {
             Self::Bookshelf => 71,
             Self::Furnace => 74,
             _ => self.tile_for_face(Face::Top),
+        }
+    }
+
+    /// Armor inventory slot: 0 helmet, 1 chestplate, 2 leggings, 3 boots.
+    pub fn armor_slot(self) -> Option<usize> {
+        match self {
+            Self::LeatherHelmet | Self::IronHelmet | Self::DiamondHelmet => Some(0),
+            Self::LeatherChestplate | Self::IronChestplate | Self::DiamondChestplate => Some(1),
+            Self::LeatherLeggings | Self::IronLeggings | Self::DiamondLeggings => Some(2),
+            Self::LeatherBoots | Self::IronBoots | Self::DiamondBoots => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Armor points used to reduce incoming damage.
+    pub fn armor_points(self) -> u8 {
+        match self {
+            Self::LeatherHelmet | Self::LeatherBoots => 1,
+            Self::LeatherChestplate | Self::LeatherLeggings => 2,
+            Self::IronHelmet | Self::IronBoots => 2,
+            Self::IronChestplate | Self::IronLeggings => 3,
+            Self::DiamondHelmet | Self::DiamondBoots => 3,
+            Self::DiamondChestplate | Self::DiamondLeggings => 4,
+            _ => 0,
         }
     }
 
@@ -727,6 +793,19 @@ impl BlockId {
             Self::CookedBeef => "Steak",
             Self::RawMutton => "Raw Mutton",
             Self::CookedMutton => "Cooked Mutton",
+            Self::Chest => "Tribute Chest",
+            Self::LeatherHelmet => "Leather Helmet",
+            Self::LeatherChestplate => "Leather Chestplate",
+            Self::LeatherLeggings => "Leather Leggings",
+            Self::LeatherBoots => "Leather Boots",
+            Self::IronHelmet => "Iron Helmet",
+            Self::IronChestplate => "Iron Chestplate",
+            Self::IronLeggings => "Iron Leggings",
+            Self::IronBoots => "Iron Boots",
+            Self::DiamondHelmet => "Diamond Helmet",
+            Self::DiamondChestplate => "Diamond Chestplate",
+            Self::DiamondLeggings => "Diamond Leggings",
+            Self::DiamondBoots => "Diamond Boots",
         }
     }
 }
