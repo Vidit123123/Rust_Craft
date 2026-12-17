@@ -286,6 +286,7 @@ pub struct CraftInvLayout {
     pub armor_slots: Vec<UiRect>,
     pub book_toggle_btn: UiRect,
     pub clear_grid_btn: UiRect,
+    pub trash_slot: UiRect,
     pub filter_btn: Option<UiRect>,
     pub prev_page_btn: Option<UiRect>,
     pub next_page_btn: Option<UiRect>,
@@ -363,6 +364,12 @@ pub fn craft_inv_layout(
         w: 116.0,
         h: 26.0,
     };
+    let trash_slot = UiRect {
+        x: main_x + main_w - 134.0,
+        y: py + 110.0,
+        w: 116.0,
+        h: 34.0,
+    };
 
     let inv_y0 = py + 38.0 + top_h + 10.0;
     let mut inv_slots = Vec::with_capacity(SLOTS);
@@ -436,6 +443,7 @@ pub fn craft_inv_layout(
         armor_slots,
         book_toggle_btn,
         clear_grid_btn,
+        trash_slot,
         filter_btn,
         prev_page_btn,
         next_page_btn,
@@ -541,6 +549,34 @@ pub fn draw_crafting_inventory(
         ui.text_shadow(btn.x + (btn.w - lw) * 0.5, btn.y + 8.0, 1.4, label, [240, 244, 250, 255]);
     }
 
+    // Trash slot: items on the cursor can be permanently discarded here.
+    let trash_hovered = layout.trash_slot.contains(mx, my);
+    ui.rect(
+        layout.trash_slot.x,
+        layout.trash_slot.y,
+        layout.trash_slot.w,
+        layout.trash_slot.h,
+        if trash_hovered { [112, 58, 58, 245] } else { [66, 42, 46, 235] },
+    );
+    ui.rect_outline(
+        layout.trash_slot.x,
+        layout.trash_slot.y,
+        layout.trash_slot.w,
+        layout.trash_slot.h,
+        1.5,
+        [170, 112, 112, 230],
+    );
+    ui.text_shadow(
+        layout.trash_slot.x + 15.0,
+        layout.trash_slot.y + 12.0,
+        1.4,
+        "TRASH ITEM",
+        [255, 225, 225, 255],
+    );
+    if trash_hovered {
+        hovered_name = Some("Trash slot: click to permanently discard the cursor stack".into());
+    }
+
     // Equipped armor column.
     ui.text_shadow(p.x + 8.0, p.y + 30.0, 1.15, "ARMOR", [215, 224, 238, 255]);
     for (i, rect) in layout.armor_slots.iter().enumerate() {
@@ -641,7 +677,7 @@ pub fn draw_crafting_inventory(
     }
 
     let footer = hovered_name.unwrap_or_else(|| {
-        "LMB: Place/Take | RMB: Split/One | Shift+Click: Quick Craft/Move | E/C/Esc Close".into()
+        "LMB: Place/Take | RMB: Split/One | Shift+Click: Quick Move | Q: Discard | E/C/Esc Close".into()
     });
     let fw = text_pixel_width(&footer, 1.35);
     ui.text_shadow(p.x + (p.w - fw) * 0.5, p.y + p.h - 21.0, 1.35, &footer, [225, 230, 242, 250]);
