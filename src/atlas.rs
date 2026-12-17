@@ -6,8 +6,8 @@ use crate::png::{read_rgba_png, write_rgba_png};
 
 pub const ATLAS_PATH: &str = "assets/textures/atlas.png";
 
-pub const ATLAS_SIZE: usize = 512;
-pub const TILE_SIZE: usize = 32;
+pub const ATLAS_SIZE: usize = 1024;
+pub const TILE_SIZE: usize = 64;
 const SOURCE_TILE_SIZE: usize = 16;
 const PIXEL_SCALE: usize = TILE_SIZE / SOURCE_TILE_SIZE;
 pub const TILES_PER_ROW: usize = 16;
@@ -37,7 +37,7 @@ fn set_tile_pixel(atlas: &mut [u8], tile: u8, px: usize, py: usize, rgba: [u8; 4
     let tx = (tile as usize) % TILES_PER_ROW;
     let ty = (tile as usize) / TILES_PER_ROW;
     // The existing hand-authored patterns use a 16x16 logical grid. Expand
-    // each logical pixel to a 2x2 area in the 32x32 atlas tile.
+    // each logical pixel to a 4x4 area in the 64x64 atlas tile.
     let ax = tx * TILE_SIZE + px * PIXEL_SCALE;
     let ay = ty * TILE_SIZE + py * PIXEL_SCALE;
     for dy in 0..PIXEL_SCALE {
@@ -966,25 +966,26 @@ fn generate_font_tiles(atlas: &mut [u8]) {
     }
 }
 
-/// Upscales an existing 256x256 atlas without changing its artwork.
+/// Upscales an existing 256x256 or 512x512 atlas without changing its artwork.
 /// This keeps locally customized block and item textures when migrating to 32px tiles.
 fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
     let mut upgraded = vec![0u8; ATLAS_SIZE * ATLAS_SIZE * 4];
-    const LEGACY_SIZE: usize = 256;
+    let legacy_size = (source.len() / 4).isqrt();
+    let scale = ATLAS_SIZE / legacy_size;
 
-    for y in 0..LEGACY_SIZE {
-        for x in 0..LEGACY_SIZE {
-            let src = (y * LEGACY_SIZE + x) * 4;
+    for y in 0..legacy_size {
+        for x in 0..legacy_size {
+            let src = (y * legacy_size + x) * 4;
             let rgba = [
                 source[src],
                 source[src + 1],
                 source[src + 2],
                 source[src + 3],
             ];
-            let dst_x = x * 2;
-            let dst_y = y * 2;
-            for dy in 0..2 {
-                for dx in 0..2 {
+            let dst_x = x * scale;
+            let dst_y = y * scale;
+            for dy in 0..scale {
+                for dx in 0..scale {
                     let dst = ((dst_y + dy) * ATLAS_SIZE + dst_x + dx) * 4;
                     upgraded[dst..dst + 4].copy_from_slice(&rgba);
                 }
@@ -1010,11 +1011,11 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 }
             }
 
-            // Preserve an existing customized 16px atlas by scaling it up rather than
-            // replacing it with freshly generated textures on the first 32px launch.
-            if w == 256 && h == 256 {
-                let legacy_idx = ((123usize / 16 * 16 + 8) * 256
-                    + (123usize % 16 * 16 + 8)) * 4;
+            // Preserve customized 16px/32px tile atlases when upgrading to 64px tiles.
+            if (w == 256 && h == 256) || (w == 512 && h == 512) {
+                let legacy_tile = if w == 256 { 16usize } else { 32usize };
+                let legacy_idx = ((123usize / 16 * legacy_tile + legacy_tile / 2) * w as usize
+                    + (123usize % 16 * legacy_tile + legacy_tile / 2)) * 4;
                 if pixels.get(legacy_idx + 3).copied().unwrap_or(0) > 0 {
                     let upgraded = upscale_legacy_atlas(&pixels);
                     let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &upgraded);
@@ -1032,7 +1033,7 @@ pub fn ensure_atlas_png() -> Vec<u8> {
     pixels
 }
 
-/// Loads `assets/textures/atlas.png` into a single 512x512 RGBA8 GPU texture (1 MB VRAM).
+/// Loads `assets/textures/atlas.png` into a single 1024x1024 RGBA8 GPU texture (4 MB VRAM).
 pub fn create_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
     let pixels = ensure_atlas_png();
 
@@ -1062,7 +1063,7 @@ mod tests {
         let pixels = ensure_atlas_png();
         assert_eq!(pixels.len(), ATLAS_SIZE * ATLAS_SIZE * 4);
         let (w, h, read_px) = read_rgba_png(Path::new(ATLAS_PATH)).expect("read atlas.png");
-        assert_eq!((w, h), (512, 512));
+        assert_eq!((w, h), (1024, 1024));
         assert_eq!(read_px, pixels);
     }
 }
