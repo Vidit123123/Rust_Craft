@@ -729,7 +729,7 @@ impl RustCraft {
         };
         debug_assert_eq!(head_i.len(), cube_i.len());
 
-        let mut game = Self {
+        let game = Self {
             ctx,
             atlas,
             opaque_pipeline,
