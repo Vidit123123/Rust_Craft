@@ -93,8 +93,8 @@ impl UiBatch {
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) {
-        let tx = (SOLID_WHITE_TILE as usize % TILES_PER_ROW) * TILE_SIZE + 8;
-        let ty = (SOLID_WHITE_TILE as usize / TILES_PER_ROW) * TILE_SIZE + 8;
+        let tx = (SOLID_WHITE_TILE as usize % TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
+        let ty = (SOLID_WHITE_TILE as usize / TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
         let u = tx as f32 / ATLAS_SIZE as f32;
         let v = ty as f32 / ATLAS_SIZE as f32;
         self.push_quad(x, y, w, h, u, v, u, v, color);
@@ -122,12 +122,15 @@ impl UiBatch {
             let code = ch as u32;
             if (32..=126).contains(&code) && code != 32 {
                 let tile = FONT_TILE_BASE + (code as u8 - 32);
-                let tx = (tile as usize % TILES_PER_ROW) * TILE_SIZE + 1;
-                let ty = (tile as usize / TILES_PER_ROW) * TILE_SIZE + 1;
+                // Font glyph pixels are expanded by the same 2x scale as
+                // the rest of the atlas, while their on-screen size stays 5x7.
+                let pixel_scale = TILE_SIZE / 16;
+                let tx = (tile as usize % TILES_PER_ROW) * TILE_SIZE + pixel_scale;
+                let ty = (tile as usize / TILES_PER_ROW) * TILE_SIZE + pixel_scale;
                 let u0 = tx as f32 * inv;
                 let v0 = ty as f32 * inv;
-                let u1 = (tx + 5) as f32 * inv;
-                let v1 = (ty + 7) as f32 * inv;
+                let u1 = (tx + 5 * pixel_scale) as f32 * inv;
+                let v1 = (ty + 7 * pixel_scale) as f32 * inv;
                 self.push_quad(x, y, gw, gh, u0, v0, u1, v1, color);
             }
             x += step;
