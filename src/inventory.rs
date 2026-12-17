@@ -458,4 +458,19 @@ mod tests {
 
         let _ = fs::remove_file(path);
     }
+    #[test]
+    fn armor_items_equip_only_in_matching_slots_and_reduce_damage() {
+        let mut inv = Inventory::default();
+        let mut cursor = Some((BlockId::DiamondHelmet, 1));
+        inv.click_armor_slot(0, &mut cursor);
+        assert_eq!(inv.armor[0], Some(BlockId::DiamondHelmet));
+        assert_eq!(cursor, None);
+        assert_eq!(inv.armor_points(), 3);
+
+        let mut wrong_slot_cursor = Some((BlockId::IronBoots, 1));
+        inv.click_armor_slot(1, &mut wrong_slot_cursor);
+        assert_eq!(inv.armor[1], None);
+        assert_eq!(wrong_slot_cursor, Some((BlockId::IronBoots, 1)));
+    }
+
 }
