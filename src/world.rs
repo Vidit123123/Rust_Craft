@@ -496,6 +496,9 @@ pub fn generate_chunk_column(cx: i32, cz: i32) -> ChunkColumn {
         }
     }
 
+    // Generate deterministic structures after terrain and vegetation.
+    crate::structures::generate_in_column(&mut col, cx, cz);
+
     for sub in &mut col.subchunks {
         sub.compact();
     }
