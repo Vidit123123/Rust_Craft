@@ -421,6 +421,7 @@ struct RustCraft {
 
     mob_pipeline: Pipeline,
     mob_bindings: Bindings,
+    mob_head_bindings: Bindings,
     mob_index_count: i32,
     mobs: Mobs,
     health: f32, // 20 = 10 hearts
@@ -714,6 +715,20 @@ impl RustCraft {
         };
         let mob_index_count = cube_i.len() as i32;
 
+        // A dedicated head mesh maps each physical side to a different skin quadrant.
+        let (head_v, head_i) = mobs::head_cube_mesh();
+        let mob_head_vb = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&head_v),
+        );
+        let mob_head_bindings = Bindings {
+            vertex_buffers: vec![mob_head_vb],
+            index_buffer: mob_ib,
+            images: vec![mob_atlas],
+        };
+        debug_assert_eq!(head_i.len(), cube_i.len());
+
         let mut game = Self {
             ctx,
             atlas,
@@ -756,6 +771,7 @@ impl RustCraft {
             status_toast: Some(("Survival: LMB mine | RMB use/eat | E inventory | C craft | Space jump".into(), 5.0)),
             mob_pipeline,
             mob_bindings,
+            mob_head_bindings,
             mob_index_count,
             mobs: Mobs::new(0x9E37_79B9),
             health: 20.0,
@@ -1552,14 +1568,23 @@ impl EventHandler for RustCraft {
                     * Mat4::from_translation(vec3(part.center[0], part.center[1], part.center[2]))
                     * anim_rot
                     * Mat4::from_scale(vec3(part.size[0], part.size[1], part.size[2]));
+                let (bindings, uv_rect) = if part.quadrant == 0 {
+                    (&self.mob_head_bindings, mobs::head_uv_rect(m.kind))
+                } else {
+                    (&self.mob_bindings, mobs::part_uv_rect(m.kind, part.quadrant))
+                };
+                self.ctx.apply_bindings(bindings);
                 self.ctx.apply_uniforms(UniformsSource::table(&MobUniforms {
                     mvp: vp * model,
-                    uv_rect: mobs::part_uv_rect(m.kind, part.quadrant),
+                    uv_rect,
                     tint: flash,
                 }));
                 self.ctx.draw(0, self.mob_index_count, 1);
             }
         }
+
+        // Restore the regular cube mesh for projectiles.
+        self.ctx.apply_bindings(&self.mob_bindings);
 
         // 2c. Skeleton/Stray bone-arrow projectiles
         for pr in &self.mobs.projectiles {
