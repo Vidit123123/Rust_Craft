@@ -10,17 +10,17 @@ use crate::storage::CHUNK_HEIGHT;
 use crate::world::ChunkColumn;
 
 const HUT_RADIUS: i32 = 4;
-const HUT_CELL_SIZE: i32 = 32; // 2x2 chunks per candidate cell.
+const HUT_CELL_SIZE: i32 = 64; // 4x4 chunks (16 chunks) per candidate cell.
 const STRUCTURE_SEED: u32 = WORLD_SEED ^ 0x5A71_2C39;
-const HUT_CELL_ROLL: u32 = 4; // 3 out of 4 cells may contain a hut.
+const HUT_CELL_ROLL: u32 = 2; // Half of 16-chunk cells may contain a hut.
 const SITE_ATTEMPTS: u32 = 8;
 
 /// Adds deterministic abandoned huts to a newly generated chunk column.
 ///
-/// Candidate cells are 32x32 blocks (four chunks). Three quarters of cells
+/// Candidate cells are 64x64 blocks (sixteen chunks). Half of the cells
 /// are eligible, and several deterministic sites are tested inside each cell.
-/// In suitable Plains/Forest terrain this targets roughly 2-3 huts per
-/// 4x4-chunk area, while preserving generous space between buildings.
+/// In suitable Plains/Forest terrain this targets roughly one hut per 16-32
+/// chunks, while preserving generous space between buildings.
 pub fn generate_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
     let base_x = cx * 16;
     let base_z = cz * 16;
@@ -47,8 +47,8 @@ pub fn generate_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
                 );
                 // Keep candidate centers away from cell edges. Adjacent cells
                 // therefore cannot place these 9x9 structures on top of each other.
-                let anchor_x = cell_x * HUT_CELL_SIZE + 8 + (h & 15) as i32;
-                let anchor_z = cell_z * HUT_CELL_SIZE + 8 + ((h >> 8) & 15) as i32;
+                let anchor_x = cell_x * HUT_CELL_SIZE + 16 + (h & 31) as i32;
+                let anchor_z = cell_z * HUT_CELL_SIZE + 16 + ((h >> 8) & 31) as i32;
 
                 // Keep the immediate spawn region clear.
                 if anchor_x.abs() < 48 && anchor_z.abs() < 48 {
@@ -294,7 +294,7 @@ fn build_abandoned_hut(
     set_local(
         col, chunk_x, chunk_z,
         anchor_x - 2, floor_y + 1, anchor_z + 1,
-        BlockId::Bookshelf,
+        BlockId::Chest,
     );
     set_local(
         col, chunk_x, chunk_z,
