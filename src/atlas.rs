@@ -82,6 +82,59 @@ fn fill_ore_tile(atlas: &mut [u8], tile: u8, ore_rgb: [u8; 3], ore_hi: [u8; 3], 
     }
 }
 
+
+/// Draw a recognizable 16x16 armor silhouette. D=outline, B=body,
+/// H=highlight, S=material detail, .=transparent.
+fn draw_armor_icon(atlas: &mut [u8], tile: u8, material: usize, part: usize) {
+    const HELMET: [&str; 16] = [
+        "................", "......DDDD......", "....DDBBBBDD....", "...DBBBBBBBBD...",
+        "..DBBBBBBBBBBD..", "..DBBSSBBSSBBD..", "..DBBSSBBSSBBD..", "..DBBBBBBBBBBD..",
+        "...DBBBBBBBBD...", "....DDDDDDDD....", "................", "................",
+        "................", "................", "................", "................",
+    ];
+    const CHEST: [&str; 16] = [
+        "................", "................", "...DD......DD...", "..DBBD....DBBD..",
+        ".DBBBBDDDDBBBBD.", ".DBBBBBBBBBBBBD.", "..DBBBBBBBBBBD..", "..DBBBBBBBBBBD..",
+        "..DBBBSSSSBBBBD.", "..DBBBSSSSBBBBD.", "..DBBBBBBBBBBD..", "..DBBBBBBBBBBD..",
+        "...DBBBBBBBBD...", "...DDDDDDDDDD...", "................", "................",
+    ];
+    const LEGS: [&str; 16] = [
+        "................", "................", "..DDDDDDDDDD....", "..DBBBBBBBBD....",
+        "..DBBBBBBBBD....", "..DBBBSSBBBBD...", "..DBBBSSBBBBD...", "..DBBBBBBBBD....",
+        "..DBBBBBBBBD....", "..DBBBD..DBBBD..", "..DBBBD..DBBBD..", "..DBBBD..DBBBD..",
+        "..DBBBD..DBBBD..", "..DBBBD..DBBBD..", "...DDD....DDD...", "................",
+    ];
+    const BOOTS: [&str; 16] = [
+        "................", "................", "................", "................",
+        "................", "..DDD......DDD..", "..DBBD....DBBD..", "..DBBD....DBBD..",
+        "..DBBD....DBBD..", "..DBBD....DBBD..", "..DBBBBBBBBBBD..", "..DBBBBBBBBBBD..",
+        "..DBBBBBBBBBBD..", ".DDDDDDDDDDDDDD.", ".DHHHDDDHHHDDDD.", "................",
+    ];
+    let pattern = match part { 0 => &HELMET, 1 => &CHEST, 2 => &LEGS, _ => &BOOTS };
+    let body = match material {
+        0 => [156, 92, 48], 1 => [194, 198, 206], _ => [62, 220, 232],
+    };
+    let outline = shade(body, -62, 255);
+    let highlight = shade(body, 38, 255);
+    let detail = match material {
+        0 => [224, 174, 104, 255],
+        1 => [236, 240, 246, 255],
+        _ => [174, 252, 255, 255],
+    };
+    for (y, row) in pattern.iter().enumerate() {
+        for (x, mark) in row.chars().enumerate() {
+            let color = match mark {
+                'D' => Some(outline),
+                'B' => Some([body[0], body[1], body[2], 255]),
+                'H' => Some(highlight),
+                'S' => Some(detail),
+                _ => None,
+            };
+            if let Some(color) = color { set_tile_pixel(atlas, tile, x, y, color); }
+        }
+    }
+}
+
 fn generate_block_tiles(atlas: &mut [u8]) {
     // 0: Grass Top
     fill_noisy_tile(atlas, 0, [96, 168, 62], 18, 255, 10);
@@ -684,20 +737,10 @@ fn generate_block_tiles(atlas: &mut [u8]) {
     }
     set_tile_pixel(atlas, 111, 8, 8, [250, 218, 120, 255]);
 
-    // 112..115 leather armor, 116..119 iron armor, 120..123 diamond armor.
-    let armor_colors = [
-        [156, 92, 48], [156, 92, 48], [156, 92, 48], [156, 92, 48],
-        [194, 198, 206], [194, 198, 206], [194, 198, 206], [194, 198, 206],
-        [62, 220, 232], [62, 220, 232], [62, 220, 232], [62, 220, 232],
-    ];
-    for (i, body) in armor_colors.iter().enumerate() {
-        let tile = 112 + i as u8;
-        for y in 3..14 {
-            for x in 3..13 {
-                let edge = x == 3 || x == 12 || y == 3 || y == 13;
-                let col = if edge { shade(*body, -55, 255) } else if x < 7 && y < 8 { shade(*body, 30, 255) } else { [body[0], body[1], body[2], 255] };
-                set_tile_pixel(atlas, tile, x, y, col);
-            }
+    // 112..123: distinct silhouettes for helmets, chestplates, leggings and boots.
+    for material in 0..3 {
+        for part in 0..4 {
+            draw_armor_icon(atlas, 112 + (material * 4 + part) as u8, material, part);
         }
     }
 
@@ -1014,6 +1057,15 @@ fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
     upgraded
 }
 
+/// Refreshes only armor icon tiles, preserving the rest of an existing atlas.
+fn repair_armor_tiles(atlas: &mut [u8]) {
+    for material in 0..3 {
+        for part in 0..4 {
+            draw_armor_icon(atlas, 112 + (material * 4 + part) as u8, material, part);
+        }
+    }
+}
+
 /// Ensures `assets/textures/atlas.png` exists on disk, then loads it from the PNG file.
 fn repair_chest_tile(atlas: &mut [u8]) {
     let ox = (111usize % TILES_PER_ROW) * TILE_SIZE;
@@ -1051,13 +1103,17 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 let ty = (123usize / TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
                 let idx = (ty * ATLAS_SIZE + tx) * 4;
                 let chest_corner = ((6 * TILE_SIZE) * ATLAS_SIZE + 15 * TILE_SIZE) * 4;
+                let armor_signature = (((6 * TILE_SIZE + 2) * ATLAS_SIZE
+                    + 7 * TILE_SIZE + 8) * 4) + 3;
                 if pixels.get(idx + 3).copied().unwrap_or(0) > 0
                     && pixels.get(chest_corner + 3).copied().unwrap_or(0) > 0
+                    && pixels.get(armor_signature).copied().unwrap_or(0) > 0
                 {
                     return pixels;
                 }
                 let mut repaired = pixels;
                 repair_chest_tile(&mut repaired);
+                repair_armor_tiles(&mut repaired);
                 let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &repaired);
                 return repaired;
             }
@@ -1070,6 +1126,7 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 if pixels.get(legacy_idx + 3).copied().unwrap_or(0) > 0 {
                     let mut upgraded = upscale_legacy_atlas(&pixels);
                     repair_chest_tile(&mut upgraded);
+                    repair_armor_tiles(&mut upgraded);
                     let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &upgraded);
                     return upgraded;
                 }
