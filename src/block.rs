@@ -367,6 +367,18 @@ impl BlockId {
         }
     }
 
+    /// Hunger restored when this food is eaten.
+    pub fn food_hunger(self) -> f32 {
+        match self {
+            Self::CookedPork | Self::CookedBeef => 8.0,
+            Self::CookedMutton => 7.0,
+            Self::Pork | Self::RawBeef => 3.0,
+            Self::RawMutton => 2.0,
+            Self::Melon => 3.0,
+            _ => 0.0,
+        }
+    }
+
     #[inline]
     pub fn pickaxe_speed(self) -> f32 {
         match self {
