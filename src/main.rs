@@ -759,7 +759,7 @@ impl RustCraft {
             mob_index_count,
             mobs: Mobs::new(0x9E37_79B9),
             health: 20.0,
-            hunger: load_hunger(),
+            hunger: 20.0,
             hunger_timer: 0.0,
             hurt_flash: 0.0,
             regen_timer: 0.0,
