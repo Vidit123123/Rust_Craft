@@ -15,6 +15,7 @@ mod noise;
 mod player;
 mod png;
 mod storage;
+mod structures;
 mod ui;
 mod world;
 
