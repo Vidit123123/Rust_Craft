@@ -136,6 +136,7 @@ fn draw_armor_icon(atlas: &mut [u8], tile: u8, material: usize, part: usize) {
 }
 
 fn generate_block_tiles(atlas: &mut [u8]) {
+    draw_bed_tile(atlas, 124);
     // 0: Grass Top
     fill_noisy_tile(atlas, 0, [96, 168, 62], 18, 255, 10);
     for y in 0..16 {
@@ -885,7 +886,7 @@ fn draw_sword_tile(atlas: &mut [u8], tile: u8, blade: [u8; 3], edge: [u8; 3]) {
 
 /// Adds subtle per-pixel grain after scaling the original 16x16 patterns.
 fn add_fine_texture_detail(atlas: &mut [u8]) {
-    for tile in 0u8..=123 {
+    for tile in 0u8..=124 {
         // Keep the solid UI sampling tile perfectly uniform.
         if tile == SOLID_WHITE_TILE {
             continue;
@@ -1057,6 +1058,23 @@ fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
     upgraded
 }
 
+/// Draws a red-and-white bed icon on the 16x16 logical tile grid.
+fn draw_bed_tile(atlas: &mut [u8], tile: u8) {
+    // Wooden frame and legs.
+    for y in 10..14 { for x in 1..15 {
+        let c = if y == 10 || y == 13 || x == 1 || x == 14 { [92, 58, 30, 255] } else { [142, 92, 48, 255] };
+        set_tile_pixel(atlas, tile, x, y, c);
+    }}
+    // White pillow and red blanket, viewed from above.
+    for y in 3..10 { for x in 2..14 {
+        let c = if y <= 4 && (3..=7).contains(&x) { [242, 238, 224, 255] }
+            else if x == 2 || x == 13 || y == 9 { [132, 34, 38, 255] }
+            else if (x + y) % 5 == 0 { [218, 72, 76, 255] }
+            else { [190, 48, 54, 255] };
+        set_tile_pixel(atlas, tile, x, y, c);
+    }}
+}
+
 /// Refreshes only armor icon tiles, preserving the rest of an existing atlas.
 fn repair_armor_tiles(atlas: &mut [u8]) {
     for material in 0..3 {
@@ -1065,6 +1083,8 @@ fn repair_armor_tiles(atlas: &mut [u8]) {
         }
     }
 }
+
+fn repair_bed_tile(atlas: &mut [u8]) { draw_bed_tile(atlas, 124); }
 
 /// Ensures `assets/textures/atlas.png` exists on disk, then loads it from the PNG file.
 fn repair_chest_tile(atlas: &mut [u8]) {
@@ -1103,18 +1123,22 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 let ty = (123usize / TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
                 let idx = (ty * ATLAS_SIZE + tx) * 4;
                 let chest_corner = ((6 * TILE_SIZE) * ATLAS_SIZE + 15 * TILE_SIZE) * 4;
+                let bed_signature = (((7 * TILE_SIZE + 11 * PIXEL_SCALE) * ATLAS_SIZE
+                    + 2 * PIXEL_SCALE) * 4) + 3;
                 // New helmet silhouette reaches logical row 1; the old box icon began at row 3.
                 let armor_signature = (((7 * TILE_SIZE + PIXEL_SCALE) * ATLAS_SIZE
                     + 8 * PIXEL_SCALE) * 4) + 3;
                 if pixels.get(idx + 3).copied().unwrap_or(0) > 0
                     && pixels.get(chest_corner + 3).copied().unwrap_or(0) > 0
                     && pixels.get(armor_signature).copied().unwrap_or(0) > 0
+                    && pixels.get(bed_signature).copied().unwrap_or(0) > 0
                 {
                     return pixels;
                 }
                 let mut repaired = pixels;
                 repair_chest_tile(&mut repaired);
                 repair_armor_tiles(&mut repaired);
+                repair_bed_tile(&mut repaired);
                 let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &repaired);
                 return repaired;
             }
@@ -1128,6 +1152,7 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                     let mut upgraded = upscale_legacy_atlas(&pixels);
                     repair_chest_tile(&mut upgraded);
                     repair_armor_tiles(&mut upgraded);
+                    repair_bed_tile(&mut upgraded);
                     let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &upgraded);
                     return upgraded;
                 }
