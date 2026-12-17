@@ -186,13 +186,14 @@ impl Inventory {
             0..HOTBAR_SLOTS
         };
 
+        let max_stack = if block.armor_slot().is_some() { 1 } else { MAX_STACK };
         for dst in range.clone() {
             if count == 0 {
                 break;
             }
             if let Some((b, c)) = &mut self.slots[dst] {
-                if *b == block && *c < MAX_STACK {
-                    let add = count.min(MAX_STACK - *c);
+                if *b == block && *c < max_stack {
+                    let add = count.min(max_stack - *c);
                     *c += add;
                     count -= add;
                 }
@@ -275,7 +276,8 @@ impl Inventory {
              Some((target_block, target_count)))
                 if cursor_block == target_block =>
             {
-                let room = MAX_STACK - target_count;
+                let max_stack = if cursor_block.armor_slot().is_some() { 1 } else { MAX_STACK };
+                let room = max_stack.saturating_sub(target_count);
 
                 if room > 0 {
                     let amount = if right_click {
