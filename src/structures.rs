@@ -1,8 +1,8 @@
 //! Deterministic structure generation for newly generated terrain columns.
 //!
-//! Hut candidates are selected from a 2x2-chunk grid. This creates deliberate
-//! spacing instead of rolling a chance at every world block. Each grid cell
-//! uses only coordinate hashes, so structures do not depend on chunk load order.
+//! Hut candidates are selected from deterministic 50-chunk regions. Each region
+//! gets one 1..=100 roll; only a roll of exactly 56 permits a hut. Coordinate
+//! hashes keep generation independent of chunk load order.
 
 use crate::block::BlockId;
 use crate::noise::{hash2i, sample_column_climate, Biome, WORLD_SEED};
@@ -10,30 +10,31 @@ use crate::storage::CHUNK_HEIGHT;
 use crate::world::ChunkColumn;
 
 const HUT_RADIUS: i32 = 4;
-const HUT_CELL_SIZE: i32 = 64; // 4x4 chunks (16 chunks) per candidate cell.
+const HUT_CELL_SIZE_X: i32 = 160; // 10 chunks.
+const HUT_CELL_SIZE_Z: i32 = 80;  // 5 chunks: 50 chunks per region.
 const STRUCTURE_SEED: u32 = WORLD_SEED ^ 0x5A71_2C39;
-const HUT_CELL_ROLL: u32 = 2; // Half of 16-chunk cells may contain a hut.
+const HUT_ROLL: u32 = 56; // Exactly random(1, 100) == 56.
 const SITE_ATTEMPTS: u32 = 8;
 
 /// Adds deterministic abandoned huts to a newly generated chunk column.
 ///
-/// Candidate cells are 64x64 blocks (sixteen chunks). Half of the cells
-/// are eligible, and several deterministic sites are tested inside each cell.
-/// In suitable Plains/Forest terrain this targets roughly one hut per 16-32
-/// chunks, while preserving generous space between buildings.
+/// Each 160x80-block region contains 50 chunks and receives one deterministic
+/// roll from 1..=100. A hut is considered only when that roll is exactly 56
+/// (about one eligible region per 100 regions), then suitable terrain is tested.
 pub fn generate_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
     let base_x = cx * 16;
     let base_z = cz * 16;
 
-    let min_cell_x = (base_x - HUT_RADIUS).div_euclid(HUT_CELL_SIZE);
-    let max_cell_x = (base_x + 15 + HUT_RADIUS).div_euclid(HUT_CELL_SIZE);
-    let min_cell_z = (base_z - HUT_RADIUS).div_euclid(HUT_CELL_SIZE);
-    let max_cell_z = (base_z + 15 + HUT_RADIUS).div_euclid(HUT_CELL_SIZE);
+    let min_cell_x = (base_x - HUT_RADIUS).div_euclid(HUT_CELL_SIZE_X);
+    let max_cell_x = (base_x + 15 + HUT_RADIUS).div_euclid(HUT_CELL_SIZE_X);
+    let min_cell_z = (base_z - HUT_RADIUS).div_euclid(HUT_CELL_SIZE_Z);
+    let max_cell_z = (base_z + 15 + HUT_RADIUS).div_euclid(HUT_CELL_SIZE_Z);
 
     for cell_z in min_cell_z..=max_cell_z {
         for cell_x in min_cell_x..=max_cell_x {
             let cell_hash = hash2i(cell_x, cell_z, STRUCTURE_SEED);
-            if cell_hash % HUT_CELL_ROLL == 0 {
+            let roll = cell_hash % 100 + 1;
+            if roll != HUT_ROLL {
                 continue;
             }
 
@@ -47,8 +48,8 @@ pub fn generate_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
                 );
                 // Keep candidate centers away from cell edges. Adjacent cells
                 // therefore cannot place these 9x9 structures on top of each other.
-                let anchor_x = cell_x * HUT_CELL_SIZE + 16 + (h & 31) as i32;
-                let anchor_z = cell_z * HUT_CELL_SIZE + 16 + ((h >> 8) & 31) as i32;
+                let anchor_x = cell_x * HUT_CELL_SIZE_X + 24 + (h % 112) as i32;
+                let anchor_z = cell_z * HUT_CELL_SIZE_Z + 12 + ((h >> 8) % 56) as i32;
 
                 // Keep the immediate spawn region clear.
                 if anchor_x.abs() < 48 && anchor_z.abs() < 48 {
