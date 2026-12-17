@@ -1,4 +1,4 @@
-//! 20 Overworld Mobs (passive, neutral, hostile) with 32x32 PNG skins, projectiles,
+//! 20 Overworld Mobs (passive, neutral, hostile) with 64x64 PNG skins, projectiles,
 //! Creeper explosions, Slime splitting, and biome-aware spawning.
 use std::f32::consts::TAU;
 use std::path::Path;
@@ -14,7 +14,7 @@ pub const MAX_PASSIVE: usize = 12;
 pub const MAX_HOSTILE: usize = 12;
 const DESPAWN_DIST: f32 = 72.0;
 
-pub const MOB_SKIN_SIZE: usize = 32;
+pub const MOB_SKIN_SIZE: usize = 64;
 pub const MOB_ATLAS_COLS: usize = 5;
 pub const MOB_ATLAS_ROWS: usize = 4;
 
@@ -1133,7 +1133,7 @@ pub fn parts(kind: MobKind) -> &'static [Part] {
     }
 }
 
-/// Returns `[u_offset, v_offset, u_scale, v_scale]` inside the 160x128 mob PNG atlas.
+/// Returns `[u_offset, v_offset, u_scale, v_scale]` inside the 320x256 mob PNG atlas.
 pub fn part_uv_rect(kind: MobKind, quadrant: u8) -> [f32; 4] {
     let idx = kind as usize;
     let col = idx % MOB_ATLAS_COLS;
@@ -1143,14 +1143,14 @@ pub fn part_uv_rect(kind: MobKind, quadrant: u8) -> [f32; 4] {
 
     let atlas_w = (MOB_ATLAS_COLS * MOB_SKIN_SIZE) as f32;
     let atlas_h = (MOB_ATLAS_ROWS * MOB_SKIN_SIZE) as f32;
-    let x0 = (col * MOB_SKIN_SIZE + qx * 16) as f32 + 0.15;
-    let y0 = (row * MOB_SKIN_SIZE + qy * 16) as f32 + 0.15;
-    let sz = 15.7;
+    let x0 = (col * MOB_SKIN_SIZE + qx * 32) as f32 + 0.15;
+    let y0 = (row * MOB_SKIN_SIZE + qy * 32) as f32 + 0.15;
+    let sz = 31.7;
     [x0 / atlas_w, y0 / atlas_h, sz / atlas_w, sz / atlas_h]
 }
 
 
-/// UV rectangle for the complete 32x32 skin tile, used by the six-sided head mesh.
+/// UV rectangle for the complete 64x64 skin tile, used by the six-sided head mesh.
 pub fn head_uv_rect(kind: MobKind) -> [f32; 4] {
     let idx = kind as usize;
     let col = idx % MOB_ATLAS_COLS;
@@ -1451,16 +1451,32 @@ fn build_mob_skin_png(kind: MobKind) -> Vec<u8> {
     img
 }
 
+/// Nearest-neighbour 2x enlargement used to migrate legacy 32x32 mob skins and face sheets.
+fn upscale_rgba_2x(source: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let mut out = vec![0u8; width * 2 * height * 2 * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let src = (y * width + x) * 4;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let dst = (((y * 2 + dy) * (width * 2)) + x * 2 + dx) * 4;
+                    out[dst..dst + 4].copy_from_slice(&source[src..src + 4]);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Adds restrained pixel-art texture to the body/side quadrants without touching
-/// the dedicated face quadrant. This runs at load time, so existing 32x32 skin PNGs
-/// receive the improvement too.
+/// the dedicated face quadrant. This runs at load time, so existing skins receive it too.
 fn enrich_body_texture(skin: &mut [u8], kind: MobKind) {
     let seed = (kind as u32 + 1).wrapping_mul(0x45d9_f3b);
     for quadrant in 1u8..=3 {
-        let qx = (quadrant as usize % 2) * 16;
-        let qy = (quadrant as usize / 2) * 16;
-        for y in 0..16usize {
-            for x in 0..16usize {
+        let qx = (quadrant as usize % 2) * 32;
+        let qy = (quadrant as usize / 2) * 32;
+        for y in 0..32usize {
+            for x in 0..32usize {
                 let px = qx + x;
                 let py = qy + y;
                 let i = (py * MOB_SKIN_SIZE + px) * 4;
@@ -1490,7 +1506,7 @@ fn enrich_body_texture(skin: &mut [u8], kind: MobKind) {
 
                 // A few tiny 2x2 marks give fur, wool, scales and worn-cloth
                 // surfaces a readable pixel texture instead of flat noise.
-                if h % 29 == 0 && x < 15 && y < 15 {
+                if h % 29 == 0 && x < 31 && y < 31 {
                     let delta = if h & 0x100 != 0 { 18i16 } else { -16i16 };
                     for oy in 0..2 {
                         for ox in 0..2 {
@@ -1515,7 +1531,15 @@ pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
     let mut atlas = vec![0u8; atlas_w * atlas_h * 4];
     let face_atlas_pixels = read_rgba_png(Path::new("assets/textures/mobs/faces_atlas.png"))
         .ok()
-        .and_then(|(w, h, pixels)| if w == 80 && h == 64 { Some(pixels) } else { None });
+        .and_then(|(w, h, pixels)| {
+            if w == 160 && h == 128 {
+                Some(pixels)
+            } else if w == 80 && h == 64 {
+                Some(upscale_rgba_2x(&pixels, 80, 64))
+            } else {
+                None
+            }
+        });
 
     for (idx, &kind) in ALL_MOBS.iter().enumerate() {
         let path_str = format!("assets/textures/mobs/{}.png", kind.slug());
@@ -1524,29 +1548,23 @@ pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
         let mut skin = if path.exists() {
             match read_rgba_png(path) {
                 Ok((w, h, px)) if w == MOB_SKIN_SIZE as u32 && h == MOB_SKIN_SIZE as u32 => px,
-                _ => {
-                    let px = build_mob_skin_png(kind);
-                    let _ = write_rgba_png(path, MOB_SKIN_SIZE as u32, MOB_SKIN_SIZE as u32, &px);
-                    px
-                }
+                Ok((w, h, px)) if w == 32 && h == 32 => upscale_rgba_2x(&px, 32, 32),
+                _ => upscale_rgba_2x(&build_mob_skin_png(kind), 32, 32),
             }
         } else {
-            let px = build_mob_skin_png(kind);
-            let _ = write_rgba_png(path, MOB_SKIN_SIZE as u32, MOB_SKIN_SIZE as u32, &px);
-            px
+            upscale_rgba_2x(&build_mob_skin_png(kind), 32, 32)
         };
 
-        // Enrich the body, side and accent quadrants; leave the face sheet untouched.
+        // Enrich the body, side and accent quadrants; leave the face quadrant untouched.
         enrich_body_texture(&mut skin, kind);
 
-        // The head/front face is quadrant 0 (top-left 16x16) in each 32x32 mob skin.
-        // Face tiles are stored in enum order in one 5x4 PNG sheet.
+        // The head/front face is the top-left 32x32 quadrant of each 64x64 skin.
         if let Some(face_pixels) = face_atlas_pixels.as_ref() {
             let face_col = idx % MOB_ATLAS_COLS;
             let face_row = idx / MOB_ATLAS_COLS;
-            for y in 0..16 {
-                for x in 0..16 {
-                    let src = ((face_row * 16 + y) * 80 + face_col * 16 + x) * 4;
+            for y in 0..32 {
+                for x in 0..32 {
+                    let src = ((face_row * 32 + y) * 160 + face_col * 32 + x) * 4;
                     let dst = (y * MOB_SKIN_SIZE + x) * 4;
                     skin[dst..dst + 4].copy_from_slice(&face_pixels[src..src + 4]);
                 }
