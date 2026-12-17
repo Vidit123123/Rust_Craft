@@ -27,7 +27,7 @@ use mobs::Mobs;
 use player::Player;
 use ui::{
     MAX_UI_INDICES, MAX_UI_VERTS, PauseAction, RECIPE_PAGE_SIZE, UiBatch, craft_inv_layout,
-    draw_crafting_inventory, draw_crosshair, draw_hearts, draw_hotbar, draw_pause_menu,
+    draw_crafting_inventory, draw_crosshair, draw_hearts, draw_hunger, draw_hotbar, draw_pause_menu,
     filtered_recipe_indices, pause_menu_buttons,
 };
 use world::{CHUNK_SIZE, SUBCHUNK_SIZE, SUBCHUNKS_PER_COL, World};
@@ -37,6 +37,39 @@ use world::{CHUNK_SIZE, SUBCHUNK_SIZE, SUBCHUNKS_PER_COL, World};
 // ==========================================
 
 const INVENTORY_PATH: &str = "saves/default/inventory.bin";
+const HUNGER_PATH: &str = "saves/default/hunger.bin";
+
+fn load_hunger() -> f32 {
+    std::fs::read(HUNGER_PATH).ok().filter(|d| d.len() == 4)
+        .map(|d| f32::from_le_bytes(d[..4].try_into().unwrap()).clamp(0.0, 20.0)).unwrap_or(20.0)
+}
+
+fn tribute_loot(x: i32, y: i32, z: i32) -> Vec<(block::BlockId, u16)> {
+    use block::BlockId as B;
+    let mut loot = Vec::with_capacity(4);
+    for slot in 0..4u32 {
+        let mut h = (x as u32).wrapping_mul(0x9E37_79B9) ^ (y as u32).wrapping_mul(0x85EB_CA6B)
+            ^ (z as u32).wrapping_mul(0xC2B2_AE35) ^ slot.wrapping_mul(0x27D4_EB2F) ^ 0xA341_316C;
+        h ^= h >> 16; h = h.wrapping_mul(0x7FEB_352D); h ^= h >> 15;
+        h = h.wrapping_mul(0x846C_A68B); h ^= h >> 16;
+        let roll = h % 1000; let pick = (h >> 10) % 12;
+        let item = if roll < 580 {
+            match pick % 4 { 0 => (B::Stick, 2 + (h % 5) as u16), 1 => (B::Coal, 1 + (h % 3) as u16),
+                2 => (B::CookedPork, 1 + (h % 2) as u16), _ => (B::Melon, 2 + (h % 4) as u16) }
+        } else if roll < 850 {
+            match pick % 5 { 0 => (B::IronIngot, 1 + (h % 3) as u16), 1 => (B::GoldIngot, 1 + (h % 2) as u16),
+                2 => (B::IronPickaxe, 1), 3 => (B::IronSword, 1),
+                _ => ([B::LeatherHelmet, B::LeatherChestplate, B::LeatherLeggings, B::LeatherBoots][(h as usize >> 4) % 4], 1) }
+        } else if roll < 970 {
+            match pick % 5 { 0 => (B::Diamond, 1 + (h % 2) as u16), 1 => (B::DiamondPickaxe, 1),
+                2 => (B::DiamondSword, 1), 3 => (B::IronChestplate, 1), _ => (B::IronLeggings, 1) }
+        } else if roll < 997 {
+            ([B::DiamondHelmet, B::DiamondChestplate, B::DiamondLeggings, B::DiamondBoots][(h as usize >> 5) % 4], 1)
+        } else { ([B::DiamondChestplate, B::DiamondPickaxe, B::DiamondSword][(h as usize >> 7) % 3], 1) };
+        loot.push(item);
+    }
+    loot
+}
 
 const CHUNK_VS: &str = r#"#version 100
 attribute vec4 pos_meta;
@@ -364,7 +397,6 @@ struct RustCraft {
     lmb_held: bool,
     rmb_held: bool,
     place_cooldown: f32,
-    last_space_press: f32,
 
     status_toast: Option<(String, f32)>,
 
@@ -373,6 +405,8 @@ struct RustCraft {
     mob_index_count: i32,
     mobs: Mobs,
     health: f32, // 20 = 10 hearts
+    hunger: f32, // 20 = 10 food icons
+    hunger_timer: f32,
     hurt_flash: f32,
     regen_timer: f32,
     attack_cd: f32,
@@ -697,13 +731,14 @@ impl RustCraft {
             lmb_held: false,
             rmb_held: false,
             place_cooldown: 0.0,
-            last_space_press: -10.0,
-            status_toast: Some(("Survival: hold LMB mine | RMB place | E inventory | C craft | F fly".into(), 5.0)),
+            status_toast: Some(("Survival: LMB mine | RMB use/eat | E inventory | C craft | Space jump".into(), 5.0)),
             mob_pipeline,
             mob_bindings,
             mob_index_count,
             mobs: Mobs::new(0x9E37_79B9),
             health: 20.0,
+            hunger: load_hunger(),
+            hunger_timer: 0.0,
             hurt_flash: 0.0,
             regen_timer: 0.0,
             attack_cd: 0.0,
@@ -835,7 +870,8 @@ impl RustCraft {
     }
 
     fn damage_player(&mut self, amount: f32) {
-        self.health -= amount;
+        let armor_reduction = (self.inventory.armor_points() as f32 * 0.04).min(0.60);
+        self.health -= amount * (1.0 - armor_reduction);
         self.hurt_flash = 0.3;
         self.regen_timer = 0.0;
         if self.health <= 0.0 {
@@ -849,6 +885,8 @@ impl RustCraft {
         self.player.fall_peak = self.spawn_pos.y;
         self.player.fall_damage = 0.0;
         self.health = 20.0;
+        self.hunger = 20.0;
+        self.hunger_timer = 0.0;
         self.mobs.list.clear();
         self.status_toast = Some(("You died! Respawned at spawn (items kept)".into(), 4.0));
     }
@@ -912,6 +950,24 @@ impl RustCraft {
         let hit = self.world.raycast(eye, self.player.get_direction());
         // Right-click a Crafting Table opens 3x3 grid (sneak + right-click places a block against it).
         if let Some(h) = &hit {
+            if h.hit_block == block::BlockId::Chest && !self.player.sneak_held {
+                let (x, y, z) = h.block;
+                let loot = tribute_loot(x, y, z);
+                let mut preview = self.inventory.clone();
+                let mut total = 0u16;
+                for (item, count) in loot {
+                    if preview.add(item, count) > 0 {
+                        self.status_toast = Some(("Inventory full - make room before opening the tribute chest".into(), 2.5));
+                        return;
+                    }
+                    total = total.saturating_add(count);
+                }
+                self.inventory = preview;
+                self.world.set_block(x, y, z, block::BlockId::Air);
+                self.remesh_after_edit(x, y, z);
+                self.status_toast = Some((format!("Tribute chest opened: {total} items collected!"), 3.0));
+                return;
+            }
             if h.hit_block == block::BlockId::CraftingTable && !self.player.sneak_held {
                 self.open_crafting(true, true);
                 return;
@@ -921,15 +977,14 @@ impl RustCraft {
             return;
         };
         if block.is_food() {
-            if self.health < 20.0 {
+            if self.hunger < 20.0 || self.health < 20.0 {
                 let heal = block.food_heal();
+                let food = block.food_hunger();
                 self.inventory.take_one(self.selected_slot);
                 self.health = (self.health + heal).min(20.0);
-                let hearts = heal * 0.5;
-                self.status_toast = Some((format!("Ate {}: +{hearts:.1} hearts", block.name()), 1.5));
-            } else {
-                self.status_toast = Some(("Health already full!".into(), 1.2));
-            }
+                self.hunger = (self.hunger + food).min(20.0);
+                self.status_toast = Some((format!("Ate {}: +{food:.0} hunger, +{:.1} hearts", block.name(), heal * 0.5), 1.8));
+            } else { self.status_toast = Some(("Hunger and health are already full!".into(), 1.2)); }
             return;
         }
         if !block.is_placeable() {
@@ -1000,6 +1055,8 @@ impl RustCraft {
 
     fn save_all(&mut self) -> usize {
         self.inventory.save(&PathBuf::from(INVENTORY_PATH));
+        if let Some(parent) = PathBuf::from(HUNGER_PATH).parent() { let _ = std::fs::create_dir_all(parent); }
+        let _ = std::fs::write(HUNGER_PATH, self.hunger.to_le_bytes());
         self.world.save_all_modified()
     }
 
@@ -1115,14 +1172,24 @@ impl EventHandler for RustCraft {
             }
             self.player.update(dt, &self.world);
 
-            // Survival: fall damage, slow regeneration, mobs.
+            // Survival: fall damage, hunger, hunger-gated regeneration, and mobs.
             let fall = std::mem::take(&mut self.player.fall_damage);
             if fall > 0.0 {
                 self.damage_player(fall);
             }
+            let activity = if self.player.sprint_held && self.player.forward { 2.0 } else { 1.0 };
+            self.hunger_timer += dt * activity;
+            while self.hunger_timer >= 12.0 {
+                self.hunger_timer -= 12.0;
+                self.hunger = (self.hunger - 1.0).max(0.0);
+            }
             self.regen_timer += dt;
-            if self.regen_timer >= 4.0 && self.health < 20.0 {
+            if self.hunger >= 18.0 && self.health < 20.0 && self.regen_timer >= 4.0 {
                 self.health = (self.health + 1.0).min(20.0);
+                self.hunger = (self.hunger - 1.0).max(0.0);
+                self.regen_timer = 0.0;
+            } else if self.hunger <= 0.0 && self.regen_timer >= 5.0 {
+                self.damage_player(1.0);
                 self.regen_timer = 0.0;
             }
             let (_, sun, _) = self.sky_lighting_params();
@@ -1409,14 +1476,13 @@ impl EventHandler for RustCraft {
 
         draw_hotbar(&mut self.ui_batch, sw, sh, &self.inventory, self.selected_slot);
         draw_hearts(&mut self.ui_batch, sw, sh, self.health);
+        draw_hunger(&mut self.ui_batch, sw, sh, self.hunger);
 
         if self.show_debug {
             let p = self.player.position;
             let pcx = (p.x.floor() as i32).div_euclid(CHUNK_SIZE);
             let pcz = (p.z.floor() as i32).div_euclid(CHUNK_SIZE);
-            let mode = if self.player.flying {
-                "FLY"
-            } else if self.player.in_water {
+            let mode = if self.player.in_water {
                 "SWIM"
             } else if self.player.sneak_held {
                 "SNEAK"
@@ -1449,7 +1515,7 @@ impl EventHandler for RustCraft {
                     self.render_distance
                 ),
                 format!(
-                    "Time: {} ({:.0}%)  [F] Fly  [Ctrl] Sprint  [Shift] Sneak  [F5] Save",
+                    "Time: {} ({:.0}%)  [Ctrl] Sprint  [Shift] Sneak  [F5] Save",
                     self.time_label(),
                     self.time_of_day * 100.0
                 ),
@@ -1461,7 +1527,7 @@ impl EventHandler for RustCraft {
             }
         } else {
             let hint = if self.player.mouse_captured {
-                "WASD Move | Space Jump/Up | F Fly | E Inv | C Craft | F3 Info | Esc Menu"
+                "WASD Move | Space Jump | E Inv | C Craft | F3 Info | Esc Menu"
             } else {
                 "Click game to capture mouse | E Inventory | F3 Info | Esc Menu"
             };
@@ -1488,6 +1554,7 @@ impl EventHandler for RustCraft {
                     self.mouse_x,
                     self.mouse_y,
                     &self.inventory,
+                    &self.inventory.armor,
                     &self.craft_grid,
                     output,
                     &self.cursor,
@@ -1580,13 +1647,6 @@ impl EventHandler for RustCraft {
                     self.time_of_day = (self.time_of_day + 0.125) % 1.0;
                     return;
                 }
-                KeyCode::F => {
-                    if self.overlay == OverlayMode::None {
-                        self.player.flying = !self.player.flying;
-                        self.player.velocity.y = 0.0;
-                    }
-                    return;
-                }
                 KeyCode::Equal | KeyCode::KpAdd => {
                     self.render_distance = (self.render_distance + 1).min(10);
                     return;
@@ -1622,18 +1682,7 @@ impl EventHandler for RustCraft {
             KeyCode::S => self.player.backward = true,
             KeyCode::A => self.player.left = true,
             KeyCode::D => self.player.right = true,
-            KeyCode::Space => {
-                if !repeat {
-                    if self.elapsed_time - self.last_space_press < 0.28 {
-                        self.player.flying = !self.player.flying;
-                        self.player.velocity.y = 0.0;
-                        self.last_space_press = -10.0;
-                    } else {
-                        self.last_space_press = self.elapsed_time;
-                    }
-                }
-                self.player.jump_held = true;
-            }
+            KeyCode::Space => self.player.jump_held = true,
             KeyCode::Left => self.player.look_left = true,
             KeyCode::Right => self.player.look_right = true,
             KeyCode::Up => self.player.look_up = true,
@@ -1693,6 +1742,11 @@ impl EventHandler for RustCraft {
                 &filtered,
                 self.recipe_page,
             );
+
+            if let Some((i, _)) = layout.armor_slots.iter().enumerate().find(|(_, rect)| rect.contains(x, y)) {
+                self.inventory.click_armor_slot(i, &mut self.cursor);
+                return;
+            }
 
             let inside_main = layout.main_panel.contains(x, y);
             let inside_book = layout
