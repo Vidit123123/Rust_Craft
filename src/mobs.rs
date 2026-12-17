@@ -1193,7 +1193,7 @@ fn px_quad(img: &mut [u8], q: u8, x: usize, y: usize, rgb: [u8; 3]) {
     }
     let px = (q % 2) as usize * 16 + x;
     let py = (q / 2) as usize * 16 + y;
-    let idx = (py * MOB_SKIN_SIZE + px) * 4;
+    let idx = (py * SOURCE_MOB_SKIN_SIZE + px) * 4;
     img[idx] = rgb[0];
     img[idx + 1] = rgb[1];
     img[idx + 2] = rgb[2];
