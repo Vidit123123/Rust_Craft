@@ -538,6 +538,10 @@ pub struct World {
 
 impl World {
     pub fn new(save_dir: PathBuf) -> Self {
+        Self::new_at(save_dir, 0, 0)
+    }
+
+    pub fn new_at(save_dir: PathBuf, center_cx: i32, center_cz: i32) -> Self {
         let (req_tx, req_rx) = mpsc::channel::<WorkerRequest>();
         let (res_tx, res_rx) = mpsc::channel::<WorkerResponse>();
         let worker_storage = WorldStorage::new(&save_dir);
@@ -571,8 +575,8 @@ impl World {
         };
 
         // Synchronously generate immediate 3x3 spawn area so player spawns standing on terrain.
-        for cz in -1..=1 {
-            for cx in -1..=1 {
+        for cz in (center_cz - 1)..=(center_cz + 1) {
+            for cx in (center_cx - 1)..=(center_cx + 1) {
                 let col = if let Some(flat) = world.storage.load_chunk(cx, cz) {
                     ChunkColumn::from_flat_blocks(cx, cz, &flat, false)
                 } else {
