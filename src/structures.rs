@@ -220,7 +220,7 @@ fn build_abandoned_hut(
     // Uneven roof: the side wing is lower, and slabs form a broken-looking
     // overhang around the main room rather than a plain flat square.
     for dz in -3..=2 {
-        for dx in -3..=3 {
+        for dx in -3i32..=3 {
             let roof_y = floor_y + 4;
             let roof_block = if dx.abs() == 3 || dz == -3 || dz == 2 {
                 BlockId::OakSlab
