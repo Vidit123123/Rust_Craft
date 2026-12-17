@@ -459,7 +459,7 @@ impl BlockId {
     /// What you receive when breaking this block (None = nothing).
     pub fn drops(self) -> Option<BlockId> {
         match self {
-            Self::Air | Self::Water | Self::Bedrock => None,
+            Self::Air | Self::Water | Self::Bedrock | Self::Chest => None,
             Self::Grass | Self::Podzol => Some(Self::Dirt),
             Self::Stone => Some(Self::Cobblestone),
             Self::Glass | Self::GlassPane | Self::Ice => None,
