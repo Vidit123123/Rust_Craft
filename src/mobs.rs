@@ -1451,6 +1451,62 @@ fn build_mob_skin_png(kind: MobKind) -> Vec<u8> {
     img
 }
 
+/// Adds restrained pixel-art texture to the body/side quadrants without touching
+/// the dedicated face quadrant. This runs at load time, so existing 32x32 skin PNGs
+/// receive the improvement too.
+fn enrich_body_texture(skin: &mut [u8], kind: MobKind) {
+    let seed = (kind as u32 + 1).wrapping_mul(0x45d9_f3b);
+    for quadrant in 1u8..=3 {
+        let qx = (quadrant as usize % 2) * 16;
+        let qy = (quadrant as usize / 2) * 16;
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let px = qx + x;
+                let py = qy + y;
+                let i = (py * MOB_SKIN_SIZE + px) * 4;
+                let mut h = (x as u32).wrapping_mul(374_761_393)
+                    ^ (y as u32).wrapping_mul(668_265_263)
+                    ^ seed
+                    ^ (quadrant as u32).wrapping_mul(0x27d4_eb2d);
+                h ^= h >> 15;
+                h = h.wrapping_mul(0x85eb_ca6b);
+                h ^= h >> 13;
+
+                // Small clustered pixel highlights/shadows add material definition
+                // while preserving each mob's original palette.
+                let shade = match h % 11 {
+                    0 => 15,
+                    1 => -13,
+                    2 => 9,
+                    3 => -8,
+                    _ => 0,
+                };
+                if shade != 0 {
+                    for channel in 0..3 {
+                        skin[i + channel] =
+                            (skin[i + channel] as i16 + shade).clamp(0, 255) as u8;
+                    }
+                }
+
+                // A few tiny 2x2 marks give fur, wool, scales and worn-cloth
+                // surfaces a readable pixel texture instead of flat noise.
+                if h % 29 == 0 && x < 15 && y < 15 {
+                    let delta = if h & 0x100 != 0 { 18i16 } else { -16i16 };
+                    for oy in 0..2 {
+                        for ox in 0..2 {
+                            let j = ((qy + y + oy) * MOB_SKIN_SIZE + qx + x + ox) * 4;
+                            for channel in 0..3 {
+                                skin[j + channel] =
+                                    (skin[j + channel] as i16 + delta).clamp(0, 255) as u8;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Loads the single 80x64 face sheet (20 tiles, in `ALL_MOBS` order), overlays each
 /// 16x16 portrait onto the front/head quadrant, then packs the mob skins into the GPU atlas.
 pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
@@ -1479,6 +1535,9 @@ pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
             let _ = write_rgba_png(path, MOB_SKIN_SIZE as u32, MOB_SKIN_SIZE as u32, &px);
             px
         };
+
+        // Enrich the body, side and accent quadrants; leave the face sheet untouched.
+        enrich_body_texture(&mut skin, kind);
 
         // The head/front face is quadrant 0 (top-left 16x16) in each 32x32 mob skin.
         // Face tiles are stored in enum order in one 5x4 PNG sheet.
