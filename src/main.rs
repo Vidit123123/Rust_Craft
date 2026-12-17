@@ -1032,6 +1032,16 @@ impl RustCraft {
                 self.open_chest_storage(x, y, z);
                 return;
             }
+            if h.hit_block == block::BlockId::Bed && !self.player.sneak_held {
+                self.rmb_held = false;
+                if (0.56..0.92).contains(&self.time_of_day) {
+                    self.time_of_day = 0.22;
+                    self.status_toast = Some(("You slept through the night".into(), 2.0));
+                } else {
+                    self.status_toast = Some(("You can only sleep at night".into(), 1.8));
+                }
+                return;
+            }
             if h.hit_block == block::BlockId::CraftingTable && !self.player.sneak_held {
                 self.open_crafting(true, true);
                 return;
