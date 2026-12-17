@@ -446,12 +446,15 @@ mod tests {
 
         inv.add(BlockId::Cobblestone, 100);
         inv.add(BlockId::DiamondOre, 3);
+        inv.armor[0] = Some(BlockId::DiamondHelmet);
+        inv.armor[1] = Some(BlockId::IronChestplate);
 
         inv.save(&path);
 
         let loaded = Inventory::load(&path).expect("load");
 
         assert_eq!(loaded.slots, inv.slots);
+        assert_eq!(loaded.armor, inv.armor);
 
         let _ = fs::remove_file(path);
     }
