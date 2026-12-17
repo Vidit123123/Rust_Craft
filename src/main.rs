@@ -1645,6 +1645,22 @@ impl EventHandler for RustCraft {
                     self.trigger_save();
                     return;
                 }
+                KeyCode::Q => {
+                    if self.overlay != OverlayMode::PauseMenu {
+                        let discarded = if mods.ctrl {
+                            self.inventory.slots[self.selected_slot].take()
+                        } else {
+                            self.inventory.take_one(self.selected_slot).map(|block| (block, 1))
+                        };
+                        if let Some((block, count)) = discarded {
+                            self.status_toast = Some((
+                                format!("Discarded {count} {}", block.name()),
+                                1.2,
+                            ));
+                        }
+                    }
+                    return;
+                }
                 KeyCode::T => {
                     self.time_of_day = (self.time_of_day + 0.125) % 1.0;
                     return;
@@ -1768,6 +1784,17 @@ impl EventHandler for RustCraft {
             }
             if !right && layout.clear_grid_btn.contains(x, y) {
                 crafting::return_grid_to_inventory(&mut self.inventory, &mut self.craft_grid);
+                return;
+            }
+            if layout.trash_slot.contains(x, y) {
+                if !right {
+                    if let Some((block, count)) = self.cursor.take() {
+                        self.status_toast = Some((
+                            format!("Discarded {count} {}", block.name()),
+                            1.2,
+                        ));
+                    }
+                }
                 return;
             }
 
