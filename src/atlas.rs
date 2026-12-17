@@ -647,6 +647,34 @@ fn generate_block_tiles(atlas: &mut [u8]) {
     fill_noisy_tile(atlas, 109, [218, 114, 114], 10, 255, 609);
     fill_noisy_tile(atlas, 110, [156, 94, 62], 10, 255, 610);
 
+    // 111: Tribute chest icon/block.
+    for y in 3..14 {
+        for x in 2..14 {
+            let edge = x == 2 || x == 13 || y == 3 || y == 13;
+            let band = y == 7 || y == 8;
+            let col = if edge { [78, 48, 24, 255] } else if band { [224, 174, 72, 255] } else { [142, 88, 42, 255] };
+            set_tile_pixel(atlas, 111, x, y, col);
+        }
+    }
+    for y in 7..10 { for x in 7..10 { set_tile_pixel(atlas, 111, x, y, [238, 204, 104, 255]); } }
+
+    // 112..115 leather armor, 116..119 iron armor, 120..123 diamond armor.
+    let armor_colors = [
+        [156, 92, 48], [156, 92, 48], [156, 92, 48], [156, 92, 48],
+        [194, 198, 206], [194, 198, 206], [194, 198, 206], [194, 198, 206],
+        [62, 220, 232], [62, 220, 232], [62, 220, 232], [62, 220, 232],
+    ];
+    for (i, body) in armor_colors.iter().enumerate() {
+        let tile = 112 + i as u8;
+        for y in 3..14 {
+            for x in 3..13 {
+                let edge = x == 3 || x == 12 || y == 3 || y == 13;
+                let col = if edge { shade(*body, -55, 255) } else if x < 7 && y < 8 { shade(*body, 30, 255) } else { [body[0], body[1], body[2], 255] };
+                set_tile_pixel(atlas, tile, x, y, col);
+            }
+        }
+    }
+
     // 30: Solid White (for tinted UI quads, crosshair, selection)
     for y in 0..16 {
         for x in 0..16 {
@@ -909,9 +937,9 @@ pub fn ensure_atlas_png() -> Vec<u8> {
     if path.exists() {
         if let Ok((w, h, pixels)) = read_rgba_png(path) {
             if w == ATLAS_SIZE as u32 && h == ATLAS_SIZE as u32 {
-                // Check if new mob-drop tile 105 (Leather) is populated; if not, upgrade atlas.png once.
-                let tx = (105usize % TILES_PER_ROW) * TILE_SIZE + 8;
-                let ty = (105usize / TILES_PER_ROW) * TILE_SIZE + 8;
+                // Upgrade older atlas files when the new tribute chest / armor icons are missing.
+                let tx = (123usize % TILES_PER_ROW) * TILE_SIZE + 8;
+                let ty = (123usize / TILES_PER_ROW) * TILE_SIZE + 8;
                 let idx = (ty * ATLAS_SIZE + tx) * 4;
                 if pixels.get(idx + 3).copied().unwrap_or(0) > 0 {
                     return pixels;
