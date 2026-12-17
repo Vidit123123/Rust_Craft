@@ -981,7 +981,7 @@ pub fn head_cube_mesh() -> (Vec<MobVertex>, Vec<u16>) {
                     n[1] * 0.5 + u[1] * ca + v[1] * cb,
                     n[2] * 0.5 + u[2] * ca + v[2] * cb,
                 ],
-                uv: [qx + a * 0.5, 1.0 - (qy + b * 0.5)],
+                uv: [qx + a * 0.5, qy + (1.0 - b) * 0.5],
                 shade,
             });
         }
