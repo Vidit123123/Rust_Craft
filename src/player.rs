@@ -13,8 +13,6 @@ const SWIM_UP_SPEED: f32 = 4.2;
 const WALK_SPEED: f32 = 4.6;
 const SPRINT_SPEED: f32 = 6.9;
 const SNEAK_SPEED: f32 = 2.1;
-const FLY_SPEED: f32 = 11.5;
-const FLY_SPRINT_SPEED: f32 = 21.0;
 
 const PLAYER_HALF_WIDTH: f32 = 0.29;
 const PLAYER_HEIGHT: f32 = 1.80;
@@ -68,7 +66,6 @@ impl Player {
             pitch: -0.12,
             sensitivity: 0.0022,
             grounded: false,
-            flying: false,
             in_water: false,
             eyes_in_water: false,
             forward: false,
@@ -212,7 +209,7 @@ impl Player {
         self.in_water = feet_block == BlockId::Water;
         self.eyes_in_water = eye_block == BlockId::Water;
 
-        let target_eye = if !self.flying && self.sneak_held {
+        let target_eye = if self.sneak_held {
             EYE_HEIGHT_SNEAK
         } else {
             EYE_HEIGHT_STAND
@@ -243,13 +240,7 @@ impl Player {
         let target_fov = if is_sprinting { 75.0 } else { 68.0 };
         self.current_fov += (target_fov - self.current_fov) * (dt * 10.0).min(1.0);
 
-        let move_speed = if self.flying {
-            if is_sprinting {
-                FLY_SPRINT_SPEED
-            } else {
-                FLY_SPEED
-            }
-        } else if self.in_water {
+        let move_speed = if self.in_water {
             if is_sprinting { 3.6 } else { 2.8 }
         } else if self.sneak_held {
             SNEAK_SPEED
@@ -262,17 +253,7 @@ impl Player {
         self.velocity.x = wish_dir.x * move_speed;
         self.velocity.z = wish_dir.z * move_speed;
 
-        if self.flying {
-            let mut vy = 0.0;
-            if self.jump_held {
-                vy += if is_sprinting { 11.0 } else { 8.0 };
-            }
-            if self.sneak_held {
-                vy -= if is_sprinting { 11.0 } else { 8.0 };
-            }
-            self.velocity.y = vy;
-            self.grounded = false;
-        } else if self.in_water {
+        if self.in_water {
             self.velocity.y -= WATER_GRAVITY * dt;
             if self.jump_held {
                 self.velocity.y = SWIM_UP_SPEED;
@@ -289,7 +270,7 @@ impl Player {
         }
 
         // Sub-step horizontal + vertical movement to prevent tunneling on low FPS spikes.
-        // Each substep moves at most ~0.25 blocks, so fast falls / flying can't tunnel.
+        // Each substep moves at most ~0.25 blocks, preventing tunneling on low FPS spikes.
         let max_move = self
             .velocity
             .x
@@ -346,8 +327,7 @@ impl Player {
         // Grounded is decided ONCE per frame, after all substeps, by probing just under the
         // feet. (Before, the 2nd substep reset it to false every frame, so `jump_held &&
         // grounded` was never true: you could fly but never jump.)
-        self.grounded = !self.flying
-            && self.velocity.y <= 0.001
+        self.grounded = self.velocity.y <= 0.001
             && self.collides_at(self.position - vec3(0.0, 0.03, 0.0), world);
 
         // Clamp world floor safety above bedrock void.
@@ -359,7 +339,7 @@ impl Player {
         }
 
         // Fall damage: every block fallen beyond 3 costs 1 health point (half a heart).
-        if self.flying || self.in_water {
+        if self.in_water {
             self.fall_peak = self.position.y;
         } else if self.grounded {
             let drop = self.fall_peak - self.position.y;
@@ -373,7 +353,7 @@ impl Player {
 
         // View bobbing when walking on ground.
         let horiz_speed = vec3(self.velocity.x, 0.0, self.velocity.z).length();
-        if self.grounded && !self.flying && horiz_speed > 0.2 {
+        if self.grounded && horiz_speed > 0.2 {
             self.bob_phase += dt * horiz_speed * 1.45;
             self.bob_strength += (1.0 - self.bob_strength) * (dt * 8.0).min(1.0);
         } else {
