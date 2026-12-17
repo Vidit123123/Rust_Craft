@@ -1400,18 +1400,21 @@ fn build_mob_skin_png(kind: MobKind) -> Vec<u8> {
     img
 }
 
-/// Ensures all 20 `assets/textures/mobs/<slug>.png` files exist on disk, loads them via PNG
-/// decoding, and packs them into a single 160x128 RGBA8 GPU texture (~80 KB VRAM).
+/// Loads the single 80x64 face sheet (20 tiles, in `ALL_MOBS` order), overlays each
+/// 16x16 portrait onto the front/head quadrant, then packs the mob skins into the GPU atlas.
 pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
     let atlas_w = MOB_ATLAS_COLS * MOB_SKIN_SIZE;
     let atlas_h = MOB_ATLAS_ROWS * MOB_SKIN_SIZE;
     let mut atlas = vec![0u8; atlas_w * atlas_h * 4];
+    let face_atlas_pixels = read_rgba_png(Path::new("assets/textures/mobs/faces_atlas.png"))
+        .ok()
+        .and_then(|(w, h, pixels)| if w == 80 && h == 64 { Some(pixels) } else { None });
 
     for (idx, &kind) in ALL_MOBS.iter().enumerate() {
         let path_str = format!("assets/textures/mobs/{}.png", kind.slug());
         let path = Path::new(&path_str);
 
-        let skin = if path.exists() {
+        let mut skin = if path.exists() {
             match read_rgba_png(path) {
                 Ok((w, h, px)) if w == MOB_SKIN_SIZE as u32 && h == MOB_SKIN_SIZE as u32 => px,
                 _ => {
@@ -1425,6 +1428,20 @@ pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
             let _ = write_rgba_png(path, MOB_SKIN_SIZE as u32, MOB_SKIN_SIZE as u32, &px);
             px
         };
+
+        // The head/front face is quadrant 0 (top-left 16x16) in each 32x32 mob skin.
+        // Face tiles are stored in enum order in one 5x4 PNG sheet.
+        if let Some(face_pixels) = face_atlas_pixels.as_ref() {
+            let face_col = idx % MOB_ATLAS_COLS;
+            let face_row = idx / MOB_ATLAS_COLS;
+            for y in 0..16 {
+                for x in 0..16 {
+                    let src = ((face_row * 16 + y) * 80 + face_col * 16 + x) * 4;
+                    let dst = (y * MOB_SKIN_SIZE + x) * 4;
+                    skin[dst..dst + 4].copy_from_slice(&face_pixels[src..src + 4]);
+                }
+            }
+        }
 
         let col = idx % MOB_ATLAS_COLS;
         let row = idx / MOB_ATLAS_COLS;
