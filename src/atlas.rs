@@ -6,8 +6,10 @@ use crate::png::{read_rgba_png, write_rgba_png};
 
 pub const ATLAS_PATH: &str = "assets/textures/atlas.png";
 
-pub const ATLAS_SIZE: usize = 256;
-pub const TILE_SIZE: usize = 16;
+pub const ATLAS_SIZE: usize = 512;
+pub const TILE_SIZE: usize = 32;
+const SOURCE_TILE_SIZE: usize = 16;
+const PIXEL_SCALE: usize = TILE_SIZE / SOURCE_TILE_SIZE;
 pub const TILES_PER_ROW: usize = 16;
 pub const SOLID_WHITE_TILE: u8 = 30;
 pub const FONT_TILE_BASE: u8 = 128;
@@ -34,10 +36,16 @@ fn shade(rgb: [u8; 3], delta: i32, alpha: u8) -> [u8; 4] {
 fn set_tile_pixel(atlas: &mut [u8], tile: u8, px: usize, py: usize, rgba: [u8; 4]) {
     let tx = (tile as usize) % TILES_PER_ROW;
     let ty = (tile as usize) / TILES_PER_ROW;
-    let ax = tx * TILE_SIZE + px;
-    let ay = ty * TILE_SIZE + py;
-    let idx = (ay * ATLAS_SIZE + ax) * 4;
-    atlas[idx..idx + 4].copy_from_slice(&rgba);
+    // The existing hand-authored patterns use a 16x16 logical grid. Expand
+    // each logical pixel to a 2x2 area in the 32x32 atlas tile.
+    let ax = tx * TILE_SIZE + px * PIXEL_SCALE;
+    let ay = ty * TILE_SIZE + py * PIXEL_SCALE;
+    for dy in 0..PIXEL_SCALE {
+        for dx in 0..PIXEL_SCALE {
+            let idx = ((ay + dy) * ATLAS_SIZE + ax + dx) * 4;
+            atlas[idx..idx + 4].copy_from_slice(&rgba);
+        }
+    }
 }
 
 fn fill_noisy_tile(
@@ -814,6 +822,33 @@ fn draw_sword_tile(atlas: &mut [u8], tile: u8, blade: [u8; 3], edge: [u8; 3]) {
     }
 }
 
+/// Adds subtle per-pixel grain after scaling the original 16x16 patterns.
+fn add_fine_texture_detail(atlas: &mut [u8]) {
+    for tile in 0u8..=123 {
+        // Keep the solid UI sampling tile perfectly uniform.
+        if tile == SOLID_WHITE_TILE {
+            continue;
+        }
+
+        let tile_x = (tile as usize % TILES_PER_ROW) * TILE_SIZE;
+        let tile_y = (tile as usize / TILES_PER_ROW) * TILE_SIZE;
+        for y in 0..TILE_SIZE {
+            for x in 0..TILE_SIZE {
+                let idx = ((tile_y + y) * ATLAS_SIZE + tile_x + x) * 4;
+                if atlas[idx + 3] == 0 {
+                    continue;
+                }
+
+                let delta = (hash2(x as u32, y as u32, tile as u32 * 97 + 701) % 5) as i32 - 2;
+                for channel in 0..3 {
+                    atlas[idx + channel] =
+                        (atlas[idx + channel] as i32 + delta).clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+}
+
 /// Compact 5x7 bitmap font glyphs for ASCII 32..=126 (each row is 5 bits, MSB=left).
 fn glyph_rows(ch: char) -> [u8; 7] {
     match ch {
@@ -938,8 +973,8 @@ pub fn ensure_atlas_png() -> Vec<u8> {
         if let Ok((w, h, pixels)) = read_rgba_png(path) {
             if w == ATLAS_SIZE as u32 && h == ATLAS_SIZE as u32 {
                 // Upgrade older atlas files when the new tribute chest / armor icons are missing.
-                let tx = (123usize % TILES_PER_ROW) * TILE_SIZE + 8;
-                let ty = (123usize / TILES_PER_ROW) * TILE_SIZE + 8;
+                let tx = (123usize % TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
+                let ty = (123usize / TILES_PER_ROW) * TILE_SIZE + TILE_SIZE / 2;
                 let idx = (ty * ATLAS_SIZE + tx) * 4;
                 if pixels.get(idx + 3).copied().unwrap_or(0) > 0 {
                     return pixels;
@@ -950,12 +985,13 @@ pub fn ensure_atlas_png() -> Vec<u8> {
 
     let mut pixels = vec![0u8; ATLAS_SIZE * ATLAS_SIZE * 4];
     generate_block_tiles(&mut pixels);
+    add_fine_texture_detail(&mut pixels);
     generate_font_tiles(&mut pixels);
     let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &pixels);
     pixels
 }
 
-/// Loads `assets/textures/atlas.png` into a single 256x256 RGBA8 GPU texture (256 KB VRAM).
+/// Loads `assets/textures/atlas.png` into a single 512x512 RGBA8 GPU texture (1 MB VRAM).
 pub fn create_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
     let pixels = ensure_atlas_png();
 
@@ -985,7 +1021,7 @@ mod tests {
         let pixels = ensure_atlas_png();
         assert_eq!(pixels.len(), ATLAS_SIZE * ATLAS_SIZE * 4);
         let (w, h, read_px) = read_rgba_png(Path::new(ATLAS_PATH)).expect("read atlas.png");
-        assert_eq!((w, h), (256, 256));
+        assert_eq!((w, h), (512, 512));
         assert_eq!(read_px, pixels);
     }
 }
