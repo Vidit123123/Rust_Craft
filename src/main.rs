@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use glam::{Mat4, Vec3, Vec4, vec3};
@@ -36,11 +36,19 @@ use world::{CHUNK_SIZE, SUBCHUNK_SIZE, SUBCHUNKS_PER_COL, World};
 // SHADERS (GLSL #version 100 for 128 MB / OpenGL 2.1+ compatibility)
 // ==========================================
 
-const INVENTORY_PATH: &str = "saves/default/inventory.bin";
-const HUNGER_PATH: &str = "saves/default/hunger.bin";
-
-fn load_hunger() -> f32 {
-    std::fs::read(HUNGER_PATH).ok().filter(|d| d.len() == 4)
+const MAX_WORLDS: u8 = 10;
+fn world_dir_for_slot(slot: u8) -> PathBuf {
+    if slot == 1 { PathBuf::from("saves").join("default") }
+    else { PathBuf::from("saves").join(format!("world_{slot}")) }
+}
+fn existing_world_slots() -> Vec<u8> {
+    (1..=MAX_WORLDS).filter(|slot| world_dir_for_slot(*slot).is_dir()).collect()
+}
+fn next_world_slot() -> Option<u8> {
+    (1..=MAX_WORLDS).find(|slot| !world_dir_for_slot(*slot).exists())
+}
+fn load_hunger(path: &Path) -> f32 {
+    std::fs::read(path).ok().filter(|d| d.len() == 4)
         .map(|d| f32::from_le_bytes(d[..4].try_into().unwrap()).clamp(0.0, 20.0)).unwrap_or(20.0)
 }
 
@@ -352,6 +360,14 @@ enum OverlayMode {
     PauseMenu,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuScreen {
+    Title,
+    PlayOptions,
+    LoadWorld,
+    InGame,
+}
+
 struct RustCraft {
     ctx: Box<dyn RenderingBackend>,
     atlas: TextureId,
@@ -374,6 +390,9 @@ struct RustCraft {
 
     world: World,
     player: Player,
+    active_world_dir: PathBuf,
+    active_world_slot: Option<u8>,
+    menu_screen: MenuScreen,
 
     inventory: Inventory,
     cursor: Option<Stack>,
@@ -424,8 +443,8 @@ impl RustCraft {
         let mut ctx = window::new_rendering_backend();
         let atlas = create_atlas_texture(ctx.as_mut());
 
-        let save_dir = PathBuf::from("saves").join("default");
-        let world = World::new(save_dir);
+        let save_dir = world_dir_for_slot(1);
+        let world = World::new(save_dir.clone());
         let spawn_y = world.spawn_height(8, 8);
         let player = Player::new(vec3(8.5, spawn_y, 8.5));
 
@@ -713,7 +732,10 @@ impl RustCraft {
             total_mesh_bytes: 0,
             world,
             player,
-            inventory: Inventory::load(&PathBuf::from(INVENTORY_PATH)).unwrap_or_default(),
+            active_world_dir: save_dir,
+            active_world_slot: None,
+            menu_screen: MenuScreen::Title,
+            inventory: Inventory::default(),
             cursor: None,
             miner: Miner::default(),
             selected_slot: 0,
@@ -1055,11 +1077,128 @@ impl RustCraft {
     }
 
     fn save_all(&mut self) -> usize {
-        self.inventory.save(&PathBuf::from(INVENTORY_PATH));
-        let hunger_path = PathBuf::from(HUNGER_PATH);
+        if self.active_world_slot.is_none() { return 0; }
+        self.inventory.save(&self.active_world_dir.join("inventory.bin"));
+        let hunger_path = self.active_world_dir.join("hunger.bin");
         if let Some(parent) = hunger_path.parent() { let _ = std::fs::create_dir_all(parent); }
         let _ = std::fs::write(&hunger_path, self.hunger.to_le_bytes());
         self.world.save_all_modified()
+    }
+
+    fn start_world(&mut self, slot: u8) -> bool {
+        if !(1..=MAX_WORLDS).contains(&slot) { return false; }
+        if self.active_world_slot.is_some() { self.save_all(); }
+        let save_dir = world_dir_for_slot(slot);
+        if std::fs::create_dir_all(&save_dir).is_err() { return false; }
+
+        // Keep the legacy World 1 origin; other slots use distinct terrain coordinates.
+        let spawn_x = if slot == 1 { 8.5 } else { slot as f32 * 10_000.0 + 8.5 };
+        let center_cx = (spawn_x.floor() as i32).div_euclid(CHUNK_SIZE);
+        let new_world = World::new_at(save_dir.clone(), center_cx, 0);
+        let spawn_y = new_world.spawn_height(spawn_x.floor() as i32, 8);
+
+        let old_keys: Vec<_> = self.subchunk_gpu.keys().copied().collect();
+        for key in old_keys { self.delete_subchunk_gpu(key); }
+
+        self.world = new_world;
+        self.player = Player::new(vec3(spawn_x, spawn_y, 8.5));
+        self.inventory = Inventory::load(&save_dir.join("inventory.bin")).unwrap_or_default();
+        self.hunger = load_hunger(&save_dir.join("hunger.bin"));
+        self.hunger_timer = 0.0;
+        self.health = 20.0;
+        self.hurt_flash = 0.0;
+        self.regen_timer = 0.0;
+        self.mobs = Mobs::default();
+        self.cursor = None;
+        self.selected_slot = 0;
+        self.craft_grid = [None; 9];
+        self.craft_table = false;
+        self.overlay = OverlayMode::None;
+        self.active_world_dir = save_dir;
+        self.active_world_slot = Some(slot);
+        self.menu_screen = MenuScreen::InGame;
+        self.time_of_day = 0.22;
+        self.elapsed_time = 0.0;
+        self.set_mouse_captured(true);
+        true
+    }
+
+    fn create_new_world(&mut self) {
+        if let Some(slot) = next_world_slot() {
+            if !self.start_world(slot) {
+                self.status_toast = Some(("Could not create world".into(), 2.0));
+            }
+        } else {
+            self.status_toast = Some(("World limit reached (10/10)".into(), 2.0));
+        }
+    }
+
+    fn menu_button_rect(sw: f32, sh: f32, row: usize, count: usize) -> ui::UiRect {
+        let w = 280.0; let h = 46.0; let gap = 12.0;
+        let total = count as f32 * h + count.saturating_sub(1) as f32 * gap;
+        ui::UiRect { x: (sw - w) * 0.5, y: sh * 0.5 + 22.0 - total * 0.5 + row as f32 * (h + gap), w, h }
+    }
+
+    fn draw_menu_button(&mut self, rect: &ui::UiRect, label: &str, hovered: bool, disabled: bool) {
+        let fill = if disabled { [48, 52, 60, 245] } else if hovered { [76, 112, 144, 250] } else { [38, 58, 78, 245] };
+        self.ui_batch.rect(rect.x, rect.y, rect.w, rect.h, fill);
+        self.ui_batch.rect_outline(rect.x, rect.y, rect.w, rect.h, 2.0, [160, 190, 214, 255]);
+        let scale = 2.0;
+        let text_w = ui::text_pixel_width(label, scale);
+        self.ui_batch.text_shadow(rect.x + (rect.w - text_w) * 0.5, rect.y + (rect.h - 14.0) * 0.5, scale, label,
+            if disabled { [135, 140, 148, 255] } else { [245, 248, 252, 255] });
+    }
+
+    fn draw_menu(&mut self, sw: f32, sh: f32) {
+        self.ui_batch.clear();
+        self.ui_batch.rect(0.0, 0.0, sw, sh, [12, 20, 32, 255]);
+        self.ui_batch.rect(0.0, sh * 0.68, sw, sh * 0.32, [18, 34, 48, 255]);
+        self.ui_batch.text_shadow((sw - ui::text_pixel_width("RUSTCRAFT", 6.0)) * 0.5, sh * 0.18, 6.0, "RUSTCRAFT", [225, 240, 250, 255]);
+        self.ui_batch.text_shadow((sw - ui::text_pixel_width("VOXEL SURVIVAL", 1.8)) * 0.5, sh * 0.18 + 52.0, 1.8, "VOXEL SURVIVAL", [150, 184, 208, 255]);
+
+        match self.menu_screen {
+            MenuScreen::Title => {
+                for (i, label) in ["PLAY", "QUIT"].iter().enumerate() {
+                    let rect = Self::menu_button_rect(sw, sh, i, 2);
+                    self.draw_menu_button(&rect, label, rect.contains(self.mouse_x, self.mouse_y), false);
+                }
+            }
+            MenuScreen::PlayOptions => {
+                for (i, label) in ["LOAD WORLD", "NEW WORLD", "BACK"].iter().enumerate() {
+                    let rect = Self::menu_button_rect(sw, sh, i, 3);
+                    let disabled = i == 1 && next_world_slot().is_none();
+                    self.draw_menu_button(&rect, label, rect.contains(self.mouse_x, self.mouse_y), disabled);
+                }
+                let count = existing_world_slots().len();
+                let status = format!("WORLDS: {count}/10");
+                self.ui_batch.text_shadow((sw - ui::text_pixel_width(&status, 1.5)) * 0.5, sh * 0.82, 1.5, &status, [190, 205, 218, 255]);
+            }
+            MenuScreen::LoadWorld => {
+                self.ui_batch.text_shadow((sw - ui::text_pixel_width("SELECT A WORLD", 2.0)) * 0.5, 92.0, 2.0, "SELECT A WORLD", [220, 235, 248, 255]);
+                let slots = existing_world_slots();
+                if slots.is_empty() {
+                    self.ui_batch.text_shadow((sw - ui::text_pixel_width("NO SAVED WORLDS", 1.8)) * 0.5, sh * 0.5, 1.8, "NO SAVED WORLDS", [190, 205, 218, 255]);
+                }
+                for (i, slot) in slots.iter().enumerate() {
+                    let rect = ui::UiRect { x: (sw - 340.0) * 0.5, y: 132.0 + i as f32 * 39.0, w: 340.0, h: 34.0 };
+                    let label = format!("WORLD {slot}");
+                    self.draw_menu_button(&rect, &label, rect.contains(self.mouse_x, self.mouse_y), false);
+                }
+                let back = ui::UiRect { x: (sw - 180.0) * 0.5, y: sh - 58.0, w: 180.0, h: 38.0 };
+                self.draw_menu_button(&back, "BACK", back.contains(self.mouse_x, self.mouse_y), false);
+            }
+            MenuScreen::InGame => {}
+        }
+
+        if !self.ui_batch.indices.is_empty() {
+            self.ctx.buffer_update(self.ui_vb, BufferSource::slice(&self.ui_batch.vertices));
+            self.ctx.buffer_update(self.ui_ib, BufferSource::slice(&self.ui_batch.indices));
+            let ortho = Mat4::orthographic_rh_gl(0.0, sw, sh, 0.0, -1.0, 1.0);
+            self.ctx.apply_pipeline(&self.ui_pipeline);
+            self.ctx.apply_bindings(&self.ui_bindings);
+            self.ctx.apply_uniforms(UniformsSource::table(&UiUniforms { mvp: ortho }));
+            self.ctx.draw(0, self.ui_batch.indices.len() as i32, 1);
+        }
     }
 
     fn sky_lighting_params(&self) -> ([f32; 3], f32, Vec3) {
@@ -1168,6 +1307,8 @@ impl EventHandler for RustCraft {
             }
         }
 
+        if self.menu_screen != MenuScreen::InGame { return; }
+
         if self.overlay == OverlayMode::None {
             if self.day_cycle_enabled {
                 self.time_of_day = (self.time_of_day + dt / 480.0) % 1.0;
@@ -1263,6 +1404,13 @@ impl EventHandler for RustCraft {
 
         self.ctx
             .begin_default_pass(PassAction::clear_color(clear_rgb[0], clear_rgb[1], clear_rgb[2], 1.0));
+
+        if self.menu_screen != MenuScreen::InGame {
+            self.draw_menu(sw, sh);
+            self.ctx.end_render_pass();
+            self.ctx.commit_frame();
+            return;
+        }
 
         // 1. Sky pass: Sun & Moon quads
         if !self.player.eyes_in_water {
@@ -1602,6 +1750,10 @@ impl EventHandler for RustCraft {
     }
 
     fn key_down_event(&mut self, key: KeyCode, mods: KeyMods, repeat: bool) {
+        if self.menu_screen != MenuScreen::InGame {
+            if !repeat && key == KeyCode::Escape { self.menu_screen = MenuScreen::Title; }
+            return;
+        }
         self.shift_held = mods.shift;
         if matches!(key, KeyCode::LeftShift | KeyCode::RightShift) {
             self.shift_held = true;
@@ -1741,6 +1893,46 @@ impl EventHandler for RustCraft {
         self.mouse_x = x;
         self.mouse_y = y;
         let (sw, sh) = window::screen_size();
+
+        if self.menu_screen != MenuScreen::InGame {
+            if button != MouseButton::Left { return; }
+            match self.menu_screen {
+                MenuScreen::Title => {
+                    for (i, _) in ["PLAY", "QUIT"].iter().enumerate() {
+                        let rect = Self::menu_button_rect(sw, sh, i, 2);
+                        if rect.contains(x, y) {
+                            if i == 0 { self.menu_screen = MenuScreen::PlayOptions; }
+                            else { self.save_all(); std::process::exit(0); }
+                            return;
+                        }
+                    }
+                }
+                MenuScreen::PlayOptions => {
+                    for (i, _) in ["LOAD WORLD", "NEW WORLD", "BACK"].iter().enumerate() {
+                        let rect = Self::menu_button_rect(sw, sh, i, 3);
+                        if rect.contains(x, y) {
+                            match i {
+                                0 => self.menu_screen = MenuScreen::LoadWorld,
+                                1 => self.create_new_world(),
+                                _ => self.menu_screen = MenuScreen::Title,
+                            }
+                            return;
+                        }
+                    }
+                }
+                MenuScreen::LoadWorld => {
+                    let slots = existing_world_slots();
+                    for (i, slot) in slots.iter().enumerate() {
+                        let rect = ui::UiRect { x: (sw - 340.0) * 0.5, y: 132.0 + i as f32 * 39.0, w: 340.0, h: 34.0 };
+                        if rect.contains(x, y) { self.start_world(*slot); return; }
+                    }
+                    let back = ui::UiRect { x: (sw - 180.0) * 0.5, y: sh - 58.0, w: 180.0, h: 38.0 };
+                    if back.contains(x, y) { self.menu_screen = MenuScreen::PlayOptions; }
+                }
+                MenuScreen::InGame => {}
+            }
+            return;
+        }
 
         if self.overlay == OverlayMode::Inventory {
             let right = button == MouseButton::Right;
@@ -1957,7 +2149,7 @@ impl EventHandler for RustCraft {
     }
 
     fn raw_mouse_motion(&mut self, dx: f32, dy: f32) {
-        if self.player.mouse_captured && self.overlay == OverlayMode::None {
+        if self.menu_screen == MenuScreen::InGame && self.player.mouse_captured && self.overlay == OverlayMode::None {
             self.player.look_around(dx, dy);
         }
     }
