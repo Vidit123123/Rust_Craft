@@ -11,19 +11,23 @@ pub const SLOTS: usize = 36;
 pub const HOTBAR_SLOTS: usize = 9;
 pub const MAX_STACK: u16 = 64;
 
-const MAGIC: &[u8; 4] = b"RCI1";
+const MAGIC_V1: &[u8; 4] = b"RCI1";
+const MAGIC_V2: &[u8; 4] = b"RCI2";
 
 pub type Stack = (BlockId, u16);
 
 #[derive(Clone)]
 pub struct Inventory {
     pub slots: [Option<Stack>; SLOTS],
+    /// Helmet, chestplate, leggings, boots.
+    pub armor: [Option<BlockId>; 4],
 }
 
 impl Default for Inventory {
     fn default() -> Self {
         Self {
             slots: [None; SLOTS],
+            armor: [None; 4],
         }
     }
 }
@@ -31,13 +35,14 @@ impl Default for Inventory {
 impl Inventory {
     // Check whether all items can fit.
     pub fn can_add(&self, block: BlockId, n: u16) -> bool {
+        let max_stack = if block.armor_slot().is_some() { 1 } else { MAX_STACK };
         let mut room: u32 = 0;
 
         for slot in &self.slots {
             match slot {
-                None => room += MAX_STACK as u32,
+                None => room += max_stack as u32,
                 Some((b, c)) if *b == block => {
-                    room += (MAX_STACK - *c) as u32;
+                    room += (max_stack.saturating_sub(*c)) as u32;
                 }
                 _ => {}
             }
@@ -49,6 +54,7 @@ impl Inventory {
     // Add items to inventory.
     // Returns the amount that could not fit.
     pub fn add(&mut self, block: BlockId, mut n: u16) -> u16 {
+        let max_stack = if block.armor_slot().is_some() { 1 } else { MAX_STACK };
         // Fill existing stacks first.
         for slot in self.slots.iter_mut() {
             if n == 0 {
@@ -56,8 +62,8 @@ impl Inventory {
             }
 
             if let Some((b, count)) = slot {
-                if *b == block && *count < MAX_STACK {
-                    let amount = n.min(MAX_STACK - *count);
+                if *b == block && *count < max_stack {
+                    let amount = n.min(max_stack - *count);
 
                     *count += amount;
                     n -= amount;
@@ -72,7 +78,7 @@ impl Inventory {
             }
 
             if slot.is_none() {
-                let amount = n.min(MAX_STACK);
+                let amount = n.min(max_stack);
 
                 *slot = Some((block, amount));
                 n -= amount;
@@ -123,6 +129,28 @@ impl Inventory {
         }
 
         true
+    }
+
+    /// Click an armor equipment slot using the same cursor stack as inventory clicks.
+    pub fn click_armor_slot(&mut self, slot: usize, cursor: &mut Option<Stack>) {
+        if slot >= self.armor.len() {
+            return;
+        }
+        match (*cursor, self.armor[slot]) {
+            (None, Some(old)) => {
+                self.armor[slot] = None;
+                *cursor = Some((old, 1));
+            }
+            (Some((new, _count)), old) if new.armor_slot() == Some(slot) => {
+                self.armor[slot] = Some(new);
+                *cursor = old.map(|b| (b, 1));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn armor_points(&self) -> u8 {
+        self.armor.iter().flatten().map(|b| b.armor_points()).sum()
     }
 
     // Get block from a slot.
@@ -279,64 +307,59 @@ impl Inventory {
         }
     }
 
-    // Save inventory.
+    // Save inventory and equipped armor. RCI1 files remain readable.
     pub fn save(&self, path: &Path) {
-        let mut out = Vec::with_capacity(4 + SLOTS * 3);
-
-        out.extend_from_slice(MAGIC);
-
+        let mut out = Vec::with_capacity(4 + SLOTS * 3 + 4);
+        out.extend_from_slice(MAGIC_V2);
         for slot in &self.slots {
             match slot {
                 Some((block, count)) => {
                     out.push(*block as u8);
                     out.extend_from_slice(&count.to_le_bytes());
                 }
-
-                None => {
-                    out.extend_from_slice(&[0, 0, 0]);
-                }
+                None => out.extend_from_slice(&[0, 0, 0]),
             }
         }
-
+        for armor in self.armor {
+            out.push(armor.map_or(0, |b| b as u8));
+        }
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-
         let tmp = path.with_extension("tmp");
-
         if fs::write(&tmp, &out).is_ok() {
             let _ = fs::rename(&tmp, path);
         }
     }
 
-    // Load inventory.
+    // Load both the previous inventory format and the new armor-aware format.
     pub fn load(path: &Path) -> Option<Self> {
         let data = fs::read(path).ok()?;
-
-        if data.len() != 4 + SLOTS * 3
-            || &data[0..4] != MAGIC
-        {
+        let v1_len = 4 + SLOTS * 3;
+        let v2_len = v1_len + 4;
+        let is_v1 = data.len() == v1_len && &data[0..4] == MAGIC_V1;
+        let is_v2 = data.len() == v2_len && &data[0..4] == MAGIC_V2;
+        if !is_v1 && !is_v2 {
             return None;
         }
-
         let mut inv = Self::default();
-
         for i in 0..SLOTS {
             let offset = 4 + i * 3;
-
             let block = BlockId::from_u8(data[offset]);
-
-            let count = u16::from_le_bytes([
-                data[offset + 1],
-                data[offset + 2],
-            ])
-            .min(MAX_STACK);
-
+            let count = u16::from_le_bytes([data[offset + 1], data[offset + 2]])
+                .min(if block.armor_slot().is_some() { 1 } else { MAX_STACK });
             if block != BlockId::Air && count > 0 {
                 inv.slots[i] = Some((block, count));
             }
         }
-
+        if is_v2 {
+            for i in 0..4 {
+                let block = BlockId::from_u8(data[v1_len + i]);
+                if block.armor_slot() == Some(i) {
+                    inv.armor[i] = Some(block);
+                }
+            }
+        }
         Some(inv)
     }
 }
