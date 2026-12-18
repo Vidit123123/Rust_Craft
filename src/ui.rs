@@ -800,8 +800,7 @@ pub fn chest_slot_layout(sw: f32, sh: f32) -> (UiRect, Vec<UiRect>, Vec<UiRect>)
     let mut player = Vec::with_capacity(36);
     let py = y + 226.0;
     for i in 0..36 {
-        let row = if i < 27 { i / 9 } else { 3 };
-        let col = if i < 27 { i % 9 } else { i - 27 };
+        let (row, col) = if i < 9 { (3, i) } else { let idx = i - 9; (idx / 9, idx % 9) };
         player.push(UiRect { x: x + 18.0 + col as f32 * (cell + gap),
             y: py + row as f32 * (cell + gap), w: cell, h: cell });
     }
@@ -821,7 +820,7 @@ pub fn draw_chest_inventory(ui: &mut UiBatch, sw: f32, sh: f32, mx: f32, my: f32
     ui.text_shadow(panel.x + 18.0, panel.y + 190.0, 1.7, "INVENTORY", [225, 232, 244, 255]);
     for (i, rect) in player_rects.iter().enumerate() {
         draw_item_slot(ui, rect, inv.slots[i], rect.contains(mx,my), false);
-        if i >= 27 { ui.text_shadow(rect.x+3.0, rect.y+2.0, 1.1, &format!("{}", i-27+1), [210,215,225,170]); }
+        if i < 9 { ui.text_shadow(rect.x+3.0, rect.y+2.0, 1.1, &format!("{}", i+1), [210,215,225,170]); }
     }
     if let Some((b,n)) = cursor {
         let x = mx - 18.0; let y = my - 18.0;
