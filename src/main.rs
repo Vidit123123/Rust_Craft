@@ -1370,6 +1370,15 @@ impl RustCraft {
             if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
         }
 
+        // Place the tribute chest on the crater floor, directly above the obsidian core.
+        let chest_y = core_y + 1;
+        if self.world.get_block(cx, chest_y, cz) == block::BlockId::Air
+            && self.world.place_block(cx, chest_y, cz, block::BlockId::Chest)
+        {
+            let chunk = (cx.div_euclid(CHUNK_SIZE), cz.div_euclid(CHUNK_SIZE));
+            if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+        }
+
         for (chunk_x, chunk_z) in touched_chunks {
             self.remesh_after_edit(chunk_x * CHUNK_SIZE, cy, chunk_z * CHUNK_SIZE);
         }
