@@ -1800,6 +1800,59 @@ impl EventHandler for RustCraft {
         self.ctx.commit_frame();
     }
 
+    fn admin_spawn_meteorite(&mut self) {
+        let eye = self.player.eye_position();
+        let direction = self.player.get_direction();
+        let Some(hit) = self.world.raycast(eye, direction) else {
+            self.status_toast = Some(("Aim at loaded terrain to spawn a meteorite".into(), 2.0));
+            return;
+        };
+
+        let (cx, cy, cz) = hit.block;
+        let mut touched_chunks: Vec<(i32, i32)> = Vec::new();
+        let radius = 4i32;
+
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let dist2 = dx * dx + dz * dz;
+                if dist2 > radius * radius { continue; }
+                let depth = if dist2 <= 2 { 3 } else if dist2 <= 7 { 2 } else { 1 };
+                for dy in 0..=depth {
+                    let bx = cx + dx;
+                    let by = cy - dy;
+                    let bz = cz + dz;
+                    if by <= 1 { continue; }
+                    if self.world.break_block(bx, by, bz) {
+                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
+                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+                    }
+                }
+                if dist2 >= 6 && dist2 <= radius * radius {
+                    let bx = cx + dx;
+                    let by = cy - 1;
+                    let bz = cz + dz;
+                    if self.world.place_block(bx, by, bz, block::BlockId::Basalt) {
+                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
+                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+                    }
+                }
+            }
+        }
+
+        let core_y = (cy - 3).max(1);
+        if self.world.get_block(cx, core_y, cz) == block::BlockId::Air {
+            self.world.place_block(cx, core_y, cz, block::BlockId::Obsidian);
+            let chunk = (cx.div_euclid(CHUNK_SIZE), cz.div_euclid(CHUNK_SIZE));
+            if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+        }
+
+        for (chunk_x, chunk_z) in touched_chunks {
+            self.remesh_after_edit(chunk_x * CHUNK_SIZE, cy, chunk_z * CHUNK_SIZE);
+        }
+        self.rebuild_dirty_subchunks(usize::MAX);
+        self.status_toast = Some(("ADMIN: Meteorite impact spawned!".into(), 2.5));
+    }
+
     fn key_down_event(&mut self, key: KeyCode, mods: KeyMods, repeat: bool) {
         if self.menu_screen != MenuScreen::InGame {
             if !repeat && key == KeyCode::Escape { self.menu_screen = MenuScreen::Title; }
@@ -1842,6 +1895,17 @@ impl EventHandler for RustCraft {
                 }
                 KeyCode::F3 => {
                     self.show_debug = !self.show_debug;
+                    return;
+                }
+                KeyCode::F => {
+                    self.player.flying = !self.player.flying;
+                    self.player.velocity = Vec3::ZERO;
+                    self.player.fall_peak = self.player.position.y;
+                    self.status_toast = Some((if self.player.flying { "ADMIN: Flight enabled (Space up, Shift down)".into() } else { "ADMIN: Flight disabled".into() }, 2.0));
+                    return;
+                }
+                KeyCode::F8 => {
+                    self.admin_spawn_meteorite();
                     return;
                 }
                 KeyCode::F5 => {
