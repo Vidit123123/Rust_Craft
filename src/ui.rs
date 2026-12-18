@@ -783,3 +783,49 @@ pub fn draw_pause_menu(
         ui.text_shadow(btn.rect.x + (btn.rect.w - lw) * 0.5, btn.rect.y + 11.0, 1.8, &btn.label, [245, 245, 248, 255]);
     }
 }
+
+
+pub fn chest_slot_layout(sw: f32, sh: f32) -> (UiRect, Vec<UiRect>, Vec<UiRect>) {
+    let cell = 38.0;
+    let gap = 4.0;
+    let width = 9.0 * cell + 8.0 * gap;
+    let height = 410.0;
+    let x = ((sw - width - 36.0) * 0.5).max(8.0);
+    let y = ((sh - height) * 0.5).max(8.0);
+    let mut chest = Vec::with_capacity(27);
+    for i in 0..27 {
+        chest.push(UiRect { x: x + 18.0 + (i % 9) as f32 * (cell + gap),
+            y: y + 52.0 + (i / 9) as f32 * (cell + gap), w: cell, h: cell });
+    }
+    let mut player = Vec::with_capacity(36);
+    let py = y + 226.0;
+    for i in 0..36 {
+        let row = if i < 27 { i / 9 } else { 3 };
+        let col = if i < 27 { i % 9 } else { i - 27 };
+        player.push(UiRect { x: x + 18.0 + col as f32 * (cell + gap),
+            y: py + row as f32 * (cell + gap), w: cell, h: cell });
+    }
+    (UiRect { x, y, w: width + 36.0, h: height }, chest, player)
+}
+
+pub fn draw_chest_inventory(ui: &mut UiBatch, sw: f32, sh: f32, mx: f32, my: f32,
+    chest: &[Option<Stack>; 27], inv: &Inventory, cursor: &Option<Stack>) {
+    ui.rect(0.0, 0.0, sw, sh, [0, 0, 0, 145]);
+    let (panel, chest_rects, player_rects) = chest_slot_layout(sw, sh);
+    ui.rect(panel.x, panel.y, panel.w, panel.h, [26, 29, 36, 248]);
+    ui.rect_outline(panel.x, panel.y, panel.w, panel.h, 2.0, [145, 158, 180, 245]);
+    ui.text_shadow(panel.x + 18.0, panel.y + 16.0, 2.0, "CHEST", [245, 248, 255, 255]);
+    for (i, rect) in chest_rects.iter().enumerate() {
+        draw_item_slot(ui, rect, chest[i], rect.contains(mx,my), false);
+    }
+    ui.text_shadow(panel.x + 18.0, panel.y + 190.0, 1.7, "INVENTORY", [225, 232, 244, 255]);
+    for (i, rect) in player_rects.iter().enumerate() {
+        draw_item_slot(ui, rect, inv.slots[i], rect.contains(mx,my), false);
+        if i >= 27 { ui.text_shadow(rect.x+3.0, rect.y+2.0, 1.1, &format!("{}", i-27+1), [210,215,225,170]); }
+    }
+    if let Some((b,n)) = cursor {
+        let x = mx - 18.0; let y = my - 18.0;
+        ui.tile(x+5.0,y+5.0,28.0,28.0,b.icon_tile(),[255,255,255,255]);
+        if *n > 1 { ui.text_shadow(x+22.0,y+27.0,1.4,&n.to_string(),[255,255,255,255]); }
+    }
+}
