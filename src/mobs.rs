@@ -7,7 +7,9 @@ use miniquad::{FilterMode, MipmapFilterMode, RenderingBackend, TextureFormat, Te
 
 use crate::block::BlockId;
 use crate::noise::{Biome, SEA_LEVEL, WORLD_SEED, sample_column_climate};
-use crate::png::{read_rgba_png, write_rgba_png};
+use crate::png::read_rgba_png;
+#[cfg(test)]
+use crate::png::write_rgba_png;
 use crate::world::World;
 
 pub const MAX_PASSIVE: usize = 12;
@@ -97,8 +99,7 @@ impl MobKind {
             Self::Husk => "husk",
             Self::Stray => "stray",
             Self::Drowned => "drowned",
-        }
-    }
+        }    }
 
     pub fn disposition(self) -> Disposition {
         match self {
@@ -197,8 +198,7 @@ impl Rng {
     pub fn new(seed: u32) -> Self {
         Self(seed.max(1))
     }
-    pub fn next_u32(&mut self) -> u32 {
-        let mut x = self.0;
+    pub fn next_u32(&mut self) -> u32 {        let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
@@ -297,8 +297,7 @@ impl Mob {
         world: &World,
         player: [f32; 3],
         rng: &mut Rng,
-        daylight: bool,
-    ) -> Option<Attack> {
+        daylight: bool,    ) -> Option<Attack> {
         let cx = (self.pos[0].floor() as i32).div_euclid(16);
         let cz = (self.pos[2].floor() as i32).div_euclid(16);
         if !world.chunks.contains_key(&(cx, cz)) {
@@ -397,8 +396,7 @@ impl Mob {
                 dir = [dx / dist, dz / dist];
                 speed = match self.kind {
                     MobKind::Spider => 3.5,
-                    MobKind::Wolf | MobKind::Goat => 4.1,
-                    MobKind::IronGolem => 2.2,
+                    MobKind::Wolf | MobKind::Goat => 4.1,                    MobKind::IronGolem => 2.2,
                     MobKind::Bee => 4.2,
                     MobKind::Slime => 2.4,
                     _ => 2.8,
@@ -497,8 +495,7 @@ impl Mob {
             } else if vz.abs() > 0.01 {
                 blocked = true;
             }
-            let ny = self.pos[1] + self.vel[1] * sdt;
-            if !collides(world, [self.pos[0], ny, self.pos[2]], hw, h) {
+            let ny = self.pos[1] + self.vel[1] * sdt;            if !collides(world, [self.pos[0], ny, self.pos[2]], hw, h) {
                 self.pos[1] = ny;
             } else {
                 if self.vel[1] < 0.0 {
@@ -597,8 +594,7 @@ impl Mobs {
                     Some((BlockId::Coal, 1))
                 }
             }
-            MobKind::Drowned => Some((BlockId::CopperIngot, 1)),
-            MobKind::Skeleton | MobKind::Stray => Some((BlockId::Bone, n)),
+            MobKind::Drowned => Some((BlockId::CopperIngot, 1)),            MobKind::Skeleton | MobKind::Stray => Some((BlockId::Bone, n)),
             MobKind::Creeper => Some((BlockId::Gunpowder, n)),
             MobKind::Spider => Some((BlockId::StringItem, n)),
             MobKind::Slime => Some((BlockId::Slimeball, n)),
@@ -697,8 +693,7 @@ impl Mobs {
 
         // Slime splitting on death (full-size slime -> 2 mini slimes)
         let mut extra_slimes = Vec::new();
-        for m in &self.list {
-            if m.kind == MobKind::Slime && m.hp <= 0.0 && m.scale > 0.7 {
+        for m in &self.list {            if m.kind == MobKind::Slime && m.hp <= 0.0 && m.scale > 0.7 {
                 for off in [-0.4f32, 0.4] {
                     let mut mini = Mob::new(MobKind::Slime, [m.pos[0] + off, m.pos[1] + 0.2, m.pos[2] - off], m.yaw);
                     mini.scale = 0.55;
@@ -797,8 +792,7 @@ impl Mobs {
         } else {
             match biome {
                 Biome::Desert => match self.rng.next_u32() % 2 {
-                    0 => MobKind::Rabbit,
-                    _ => MobKind::Turtle,
+                    0 => MobKind::Rabbit,                    _ => MobKind::Turtle,
                 },
                 Biome::Mountains => match self.rng.next_u32() % 3 {
                     0 => MobKind::Goat,
@@ -897,8 +891,7 @@ impl Mobs {
             let k = m.kind;
             let (m_pos, m_yaw, m_scale) = (m.pos, m.yaw, m.scale);
             self.list.swap_remove(idx);
-            if k == MobKind::Slime && m_scale > 0.7 {
-                for off in [-0.4f32, 0.4] {
+            if k == MobKind::Slime && m_scale > 0.7 {                for off in [-0.4f32, 0.4] {
                     let mut mini = Mob::new(MobKind::Slime, [m_pos[0] + off, m_pos[1] + 0.2, m_pos[2] - off], m_yaw);
                     mini.scale = 0.55;
                     mini.hp = 4.0;
@@ -997,8 +990,7 @@ pub enum LimbAnim {
     LegA,
     LegB,
     ArmA,
-    ArmB,
-    WingL,
+    ArmB,    WingL,
     WingR,
 }
 
@@ -1098,7 +1090,6 @@ const CREEPER_PARTS: [Part; 6] = [
     p([0.16, 0.22, -0.18], [0.22, 0.44, 0.22], 2, LimbAnim::LegB),
     p([-0.16, 0.22, -0.18], [0.22, 0.44, 0.22], 2, LimbAnim::LegA),
 ];
-
 const SPIDER_PARTS: [Part; 11] = [
     p([0.0, 0.42, 0.0], [0.42, 0.34, 0.46], 1, LimbAnim::Static),
     p([0.0, 0.44, -0.48], [0.58, 0.44, 0.62], 3, LimbAnim::Static),
@@ -1197,8 +1188,7 @@ fn px_quad(img: &mut [u8], q: u8, x: usize, y: usize, rgb: [u8; 3]) {
     img[idx] = rgb[0];
     img[idx + 1] = rgb[1];
     img[idx + 2] = rgb[2];
-    img[idx + 3] = 255;
-}
+    img[idx + 3] = 255;}
 
 fn draw_eyes(img: &mut [u8], white: [u8; 3], pupil: [u8; 3]) {
     for (x, p) in [(3, white), (4, pupil), (11, pupil), (12, white)] {
@@ -1297,8 +1287,7 @@ fn build_mob_skin_png(kind: MobKind) -> Vec<u8> {
             fill_quad(&mut img, 3, [62, 134, 54], 8, s + 3);
             draw_eyes(&mut img, [255, 255, 255], [22, 22, 26]);
         }
-        MobKind::Horse => {
-            fill_quad(&mut img, 0, [142, 88, 46], 10, s);
+        MobKind::Horse => {            fill_quad(&mut img, 0, [142, 88, 46], 10, s);
             fill_quad(&mut img, 1, [148, 92, 48], 10, s + 1);
             fill_quad(&mut img, 2, [104, 64, 34], 8, s + 2);
             fill_quad(&mut img, 3, [44, 32, 24], 6, s + 3);
@@ -1397,8 +1386,7 @@ fn build_mob_skin_png(kind: MobKind) -> Vec<u8> {
                 for x in [3, 4, 5, 10, 11, 12] {
                     px_quad(&mut img, 0, x, y, [20, 22, 20]);
                 }
-            }
-            for y in 7..12 {
+            }            for y in 7..12 {
                 for x in 6..10 {
                     px_quad(&mut img, 0, x, y, [20, 22, 20]);
                 }
@@ -1497,8 +1485,7 @@ fn enrich_body_texture(skin: &mut [u8], kind: MobKind) {
                     2 => 9,
                     3 => -8,
                     _ => 0,
-                };
-                if shade != 0 {
+                };                if shade != 0 {
                     for channel in 0..3 {
                         skin[i + channel] =
                             (skin[i + channel] as i16 + shade).clamp(0, 255) as u8;
@@ -1597,8 +1584,7 @@ pub fn create_mob_atlas_texture(ctx: &mut dyn RenderingBackend) -> TextureId {
             allocate_mipmaps: false,
             sample_count: 1,
             ..Default::default()
-        },
-    )
+        },    )
 }
 
 #[cfg(test)]
@@ -1697,8 +1683,7 @@ mod tests {
 
     #[test]
     fn zombie_hops_over_one_block_step() {
-        let mut w = flat_world();
-        for x in 0..16 {
+        let mut w = flat_world();        for x in 0..16 {
             w.set_block(x, 11, 8, BlockId::Stone);
         }
         let mut z = Mob::new(MobKind::Zombie, [5.5, 11.0, 6.5], 0.0);
