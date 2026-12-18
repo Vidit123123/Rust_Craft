@@ -28,6 +28,8 @@ pub struct Player {
     pub sensitivity: f32,
 
     pub grounded: bool,
+    /// Administrative creative flight; bypasses gravity and block collision.
+    pub flying: bool,
     pub in_water: bool,
     pub eyes_in_water: bool,
 
@@ -65,6 +67,7 @@ impl Player {
             pitch: -0.12,
             sensitivity: 0.0022,
             grounded: false,
+            flying: false,
             in_water: false,
             eyes_in_water: false,
             forward: false,
@@ -248,6 +251,17 @@ impl Player {
         } else {
             WALK_SPEED
         };
+
+        if self.flying {
+            let vertical = if self.jump_held { 1.0 } else if self.sneak_held { -1.0 } else { 0.0 };
+            self.velocity = vec3(wish_dir.x * SPRINT_SPEED, vertical * SPRINT_SPEED, wish_dir.z * SPRINT_SPEED);
+            self.position += self.velocity * dt;
+            self.grounded = false;
+            self.fall_peak = self.position.y;
+            self.fall_damage = 0.0;
+            self.bob_strength = 0.0;
+            return;
+        }
 
         self.velocity.x = wish_dir.x * move_speed;
         self.velocity.z = wish_dir.z * move_speed;
