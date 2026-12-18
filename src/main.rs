@@ -52,6 +52,71 @@ fn load_hunger(path: &Path) -> f32 {
         .map(|d| f32::from_le_bytes(d[..4].try_into().unwrap()).clamp(0.0, 20.0)).unwrap_or(20.0)
 }
 
+fn load_chests(path: &Path) -> HashMap<(i32, i32, i32), [Option<Stack>; 27]> {
+    let Ok(data) = std::fs::read(path) else { return HashMap::new(); };
+    if data.len() < 8 || &data[..4] != b"RCC1" { return HashMap::new(); }
+    let count = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+    let record = 12 + 27 * 3;
+    if data.len() != 8usize.saturating_add(count.saturating_mul(record)) { return HashMap::new(); }
+    let mut out = HashMap::new();
+    let mut at = 8;
+    for _ in 0..count {
+        let x = i32::from_le_bytes(data[at..at+4].try_into().unwrap()); at += 4;
+        let y = i32::from_le_bytes(data[at..at+4].try_into().unwrap()); at += 4;
+        let z = i32::from_le_bytes(data[at..at+4].try_into().unwrap()); at += 4;
+        let mut slots = [None; 27];
+        for slot in &mut slots {
+            let b = block::BlockId::from_u8(data[at]);
+            let n = u16::from_le_bytes([data[at+1], data[at+2]]); at += 3;
+            if b != block::BlockId::Air && n > 0 { *slot = Some((b, n.min(inventory::MAX_STACK))); }
+        }
+        out.insert((x, y, z), slots);
+    }
+    out
+}
+
+fn insert_chest_stack(slots: &mut [Option<Stack>; 27], block: block::BlockId, mut count: u16) -> u16 {
+    for slot in slots.iter_mut() {
+        if let Some((b, n)) = slot {
+            if *b == block && *n < inventory::MAX_STACK {
+                let add = count.min(inventory::MAX_STACK - *n);
+                *n += add; count -= add;
+                if count == 0 { return 0; }
+            }
+        }
+    }
+    for slot in slots.iter_mut() {
+        if slot.is_none() {
+            let add = count.min(inventory::MAX_STACK);
+            *slot = Some((block, add)); count -= add;
+            if count == 0 { return 0; }
+        }
+    }
+    count
+}
+
+fn click_storage_slot(target: &mut Option<Stack>, right: bool, cursor: &mut Option<Stack>) {
+    match (*cursor, *target) {
+        (None, Some((b, n))) => {
+            let take = if right { n.div_ceil(2) } else { n };
+            *cursor = Some((b, take));
+            *target = if n > take { Some((b, n-take)) } else { None };
+        }
+        (Some((b, n)), None) => {
+            let put = if right { 1 } else { n };
+            *target = Some((b, put));
+            *cursor = if n > put { Some((b, n-put)) } else { None };
+        }
+        (Some((b, n)), Some((tb, tn))) if b == tb && tn < inventory::MAX_STACK => {
+            let add = if right { 1.min(n) } else { n.min(inventory::MAX_STACK-tn) };
+            *target = Some((tb, tn+add));
+            *cursor = if n > add { Some((b,n-add)) } else { None };
+        }
+        (Some(a), Some(b)) if !right => { *target = Some(a); *cursor = Some(b); }
+        _ => {}
+    }
+}
+
 fn tribute_loot(x: i32, y: i32, z: i32) -> Vec<(block::BlockId, u16)> {
     use block::BlockId as B;
     let mut loot = Vec::with_capacity(4);
@@ -357,6 +422,7 @@ impl Frustum {
 enum OverlayMode {
     None,
     Inventory,
+    Chest,
     PauseMenu,
 }
 
@@ -396,6 +462,8 @@ struct RustCraft {
 
     inventory: Inventory,
     cursor: Option<Stack>,
+    chest_storage: HashMap<(i32, i32, i32), [Option<Stack>; 27]>,
+    active_chest: Option<(i32, i32, i32)>,
     miner: Miner,
     selected_slot: usize,
     render_distance: i32,
@@ -752,6 +820,8 @@ impl RustCraft {
             menu_screen: MenuScreen::Title,
             inventory: Inventory::default(),
             cursor: None,
+            chest_storage: HashMap::new(),
+            active_chest: None,
             miner: Miner::default(),
             selected_slot: 0,
             render_distance: 6,
@@ -984,28 +1054,67 @@ impl RustCraft {
         self.set_mouse_captured(true);
     }
 
+    fn save_chests(&self) {
+        if self.active_world_slot.is_none() { return; }
+        let mut data = Vec::new();
+        data.extend_from_slice(b"RCC1");
+        data.extend_from_slice(&(self.chest_storage.len() as u32).to_le_bytes());
+        for (&(x, y, z), slots) in &self.chest_storage {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&z.to_le_bytes());
+            for slot in slots {
+                if let Some((block, count)) = slot {
+                    data.push(*block as u8);
+                    data.extend_from_slice(&count.to_le_bytes());
+                } else {
+                    data.extend_from_slice(&[0, 0, 0]);
+                }
+            }
+        }
+        let path = self.active_world_dir.join("chests.bin");
+        let _ = std::fs::create_dir_all(&self.active_world_dir);
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, data).is_ok() { let _ = std::fs::rename(tmp, path); }
+    }
+
+    fn close_chest(&mut self) {
+        if let Some(stack) = self.cursor.take() {
+            let (block, count) = stack;
+            let left = self.inventory.add(block, count);
+            if left > 0 {
+                if let Some(pos) = self.active_chest {
+                    let slots = self.chest_storage.entry(pos).or_insert([None; 27]);
+                    insert_chest_stack(slots, block, left);
+                }
+            }
+        }
+        self.save_chests();
+        self.active_chest = None;
+        self.overlay = OverlayMode::None;
+        self.set_mouse_captured(true);
+    }
+
     fn place_action(&mut self) {
         let eye = self.player.eye_position();
         let hit = self.world.raycast(eye, self.player.get_direction());
-        // Right-click a tribute chest collects its one-time loot; a Crafting Table opens 3x3 crafting.
+        // Right-click opens persistent 27-slot chest storage.
         if let Some(h) = &hit {
             if h.hit_block == block::BlockId::Chest && !self.player.sneak_held {
                 self.rmb_held = false;
-                let (x, y, z) = h.block;
-                let loot = tribute_loot(x, y, z);
-                let mut preview = self.inventory.clone();
-                let mut total = 0u16;
-                for (item, count) in loot {
-                    if preview.add(item, count) > 0 {
-                        self.status_toast = Some(("Inventory full - make room before opening the tribute chest".into(), 2.5));
-                        return;
+                let pos = h.block;
+                if !self.chest_storage.contains_key(&pos) {
+                    let mut slots = [None; 27];
+                    for (i, (item, count)) in tribute_loot(pos.0, pos.1, pos.2).into_iter().enumerate() {
+                        slots[i] = Some((item, count));
                     }
-                    total = total.saturating_add(count);
+                    self.chest_storage.insert(pos, slots);
+                    self.save_chests();
                 }
-                self.inventory = preview;
-                self.world.set_block(x, y, z, block::BlockId::Air);
-                self.remesh_after_edit(x, y, z);
-                self.status_toast = Some((format!("Tribute chest opened: {total} items collected!"), 3.0));
+                self.active_chest = Some(pos);
+                self.overlay = OverlayMode::Chest;
+                self.cursor = None;
+                self.set_mouse_captured(false);
                 return;
             }
             if h.hit_block == block::BlockId::CraftingTable && !self.player.sneak_held {
@@ -1096,6 +1205,7 @@ impl RustCraft {
     fn save_all(&mut self) -> usize {
         if self.active_world_slot.is_none() { return 0; }
         self.inventory.save(&self.active_world_dir.join("inventory.bin"));
+        self.save_chests();
         let hunger_path = self.active_world_dir.join("hunger.bin");
         if let Some(parent) = hunger_path.parent() { let _ = std::fs::create_dir_all(parent); }
         let _ = std::fs::write(&hunger_path, self.hunger.to_le_bytes());
@@ -1145,6 +1255,8 @@ impl RustCraft {
         self.player = Player::new(vec3(spawn_x, spawn_y, spawn_z));
         self.spawn_pos = vec3(spawn_x, spawn_y, spawn_z);
         self.inventory = Inventory::load(&save_dir.join("inventory.bin")).unwrap_or_default();
+        self.chest_storage = load_chests(&save_dir.join("chests.bin"));
+        self.active_chest = None;
         self.hunger = load_hunger(&save_dir.join("hunger.bin"));
         self.hunger_timer = 0.0;
         self.health = 20.0;
@@ -1827,6 +1939,12 @@ impl EventHandler for RustCraft {
                     self.recipe_page,
                 );
             }
+            OverlayMode::Chest => {
+                if let Some(pos) = self.active_chest {
+                    let slots = self.chest_storage.get(&pos).unwrap_or(&[None; 27]);
+                    ui::draw_chest_inventory(&mut self.ui_batch, sw, sh, self.mouse_x, self.mouse_y, slots, &self.inventory, &self.cursor);
+                }
+            }
             OverlayMode::PauseMenu => {
                 let time_lbl = self.time_label();
                 draw_pause_menu(
@@ -1879,6 +1997,7 @@ impl EventHandler for RustCraft {
                             self.set_mouse_captured(false);
                         }
                         OverlayMode::Inventory => self.close_inventory(),
+                        OverlayMode::Chest => self.close_chest(),
                         OverlayMode::PauseMenu => self.close_overlay(),
                     }
                     return;
@@ -1897,6 +2016,7 @@ impl EventHandler for RustCraft {
                     match self.overlay {
                         OverlayMode::None => self.open_crafting(false, true),
                         OverlayMode::Inventory => self.close_inventory(),
+                        OverlayMode::Chest => self.close_chest(),
                         OverlayMode::PauseMenu => {}
                     }
                     return;
@@ -2054,6 +2174,36 @@ impl EventHandler for RustCraft {
                     if back.contains(x, y) { self.menu_screen = MenuScreen::PlayOptions; }
                 }
                 MenuScreen::InGame => {}
+            }
+            return;
+        }
+
+        if self.overlay == OverlayMode::Chest {
+            let right = button == MouseButton::Right;
+            if button != MouseButton::Left && !right { return; }
+            let (panel, chest_rects, player_rects) = ui::chest_slot_layout(sw, sh);
+            if !panel.contains(x, y) { if !right { self.close_chest(); } return; }
+            let Some(pos) = self.active_chest else { return; };
+            let slots = self.chest_storage.entry(pos).or_insert([None; 27]);
+            if let Some(i) = chest_rects.iter().position(|r| r.contains(x, y)) {
+                if self.shift_held && !right {
+                    if let Some((b, n)) = slots[i].take() {
+                        let left = self.inventory.add(b, n);
+                        if left > 0 { slots[i] = Some((b, left)); }
+                    }
+                } else { click_storage_slot(&mut slots[i], right, &mut self.cursor); }
+                self.save_chests();
+                return;
+            }
+            if let Some(i) = player_rects.iter().position(|r| r.contains(x, y)) {
+                if self.shift_held && !right {
+                    if let Some((b, n)) = self.inventory.slots[i].take() {
+                        let left = insert_chest_stack(slots, b, n);
+                        if left > 0 { self.inventory.slots[i] = Some((b, left)); }
+                    }
+                } else { self.inventory.click_slot(i, right, &mut self.cursor); }
+                self.save_chests();
+                return;
             }
             return;
         }
@@ -2286,6 +2436,7 @@ impl EventHandler for RustCraft {
         if let Some((b, n)) = self.cursor.take() {
             self.inventory.add(b, n);
         }
+        if self.overlay == OverlayMode::Chest { self.close_chest(); }
         crafting::return_grid_to_inventory(&mut self.inventory, &mut self.craft_grid);
         self.save_all();
     }
