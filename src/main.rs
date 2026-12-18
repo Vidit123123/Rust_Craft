@@ -1333,6 +1333,80 @@ impl RustCraft {
             }
         }
     }
+    fn admin_spawn_meteorite(&mut self) {
+        if self.meteorite.is_some() {
+            self.status_toast = Some(("A meteorite is already incoming!".into(), 1.8));
+            return;
+        }
+
+        let eye = self.player.eye_position();
+        let direction = self.player.get_direction();
+        let Some(hit) = self.world.raycast(eye, direction) else {
+            self.status_toast = Some(("Aim at loaded terrain to spawn a meteorite".into(), 2.0));
+            return;
+        };
+
+        let (cx, cy, cz) = hit.block;
+        self.meteorite = Some(Meteorite {
+            target: vec3(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5),
+            elapsed: 0.0,
+            duration: 1.35,
+        });
+        self.status_toast = Some(("METEORITE INCOMING!".into(), 2.0));
+    }
+
+    fn apply_meteorite_impact(&mut self, target: Vec3) {
+        let (cx, cy, cz) = (
+            target.x.floor() as i32,
+            target.y.floor() as i32,
+            target.z.floor() as i32,
+        );
+        let mut touched_chunks: Vec<(i32, i32)> = Vec::new();
+        let radius = 4i32;
+
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let dist2 = dx * dx + dz * dz;
+                if dist2 > radius * radius { continue; }
+                let depth = if dist2 <= 2 { 3 } else if dist2 <= 7 { 2 } else { 1 };
+                for dy in 0..=depth {
+                    let bx = cx + dx;
+                    let by = cy - dy;
+                    let bz = cz + dz;
+                    if by <= 1 { continue; }
+                    if self.world.break_block(bx, by, bz) {
+                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
+                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+                    }
+                }
+                if dist2 >= 6 && dist2 <= radius * radius {
+                    let bx = cx + dx;
+                    let by = cy - 1;
+                    let bz = cz + dz;
+                    if self.world.place_block(bx, by, bz, block::BlockId::Basalt) {
+                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
+                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+                    }
+                }
+            }
+        }
+
+        let core_y = (cy - 3).max(1);
+        if self.world.get_block(cx, core_y, cz) == block::BlockId::Air {
+            self.world.place_block(cx, core_y, cz, block::BlockId::Obsidian);
+            let chunk = (cx.div_euclid(CHUNK_SIZE), cz.div_euclid(CHUNK_SIZE));
+            if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+        }
+
+        for (chunk_x, chunk_z) in touched_chunks {
+            self.remesh_after_edit(chunk_x * CHUNK_SIZE, cy, chunk_z * CHUNK_SIZE);
+        }
+
+        // Mesh rebuilding stays on the normal per-frame budget (3 subchunks),
+        // instead of rebuilding every affected mesh in one blocking frame.
+        self.status_toast = Some(("Meteorite impact!".into(), 2.5));
+    }
+
 }
 
 impl EventHandler for RustCraft {
@@ -1833,80 +1907,6 @@ impl EventHandler for RustCraft {
 
         self.ctx.end_render_pass();
         self.ctx.commit_frame();
-    }
-
-    fn admin_spawn_meteorite(&mut self) {
-        if self.meteorite.is_some() {
-            self.status_toast = Some(("A meteorite is already incoming!".into(), 1.8));
-            return;
-        }
-
-        let eye = self.player.eye_position();
-        let direction = self.player.get_direction();
-        let Some(hit) = self.world.raycast(eye, direction) else {
-            self.status_toast = Some(("Aim at loaded terrain to spawn a meteorite".into(), 2.0));
-            return;
-        };
-
-        let (cx, cy, cz) = hit.block;
-        self.meteorite = Some(Meteorite {
-            target: vec3(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5),
-            elapsed: 0.0,
-            duration: 1.35,
-        });
-        self.status_toast = Some(("METEORITE INCOMING!".into(), 2.0));
-    }
-
-    fn apply_meteorite_impact(&mut self, target: Vec3) {
-        let (cx, cy, cz) = (
-            target.x.floor() as i32,
-            target.y.floor() as i32,
-            target.z.floor() as i32,
-        );
-        let mut touched_chunks: Vec<(i32, i32)> = Vec::new();
-        let radius = 4i32;
-
-        for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                let dist2 = dx * dx + dz * dz;
-                if dist2 > radius * radius { continue; }
-                let depth = if dist2 <= 2 { 3 } else if dist2 <= 7 { 2 } else { 1 };
-                for dy in 0..=depth {
-                    let bx = cx + dx;
-                    let by = cy - dy;
-                    let bz = cz + dz;
-                    if by <= 1 { continue; }
-                    if self.world.break_block(bx, by, bz) {
-                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
-                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
-                    }
-                }
-                if dist2 >= 6 && dist2 <= radius * radius {
-                    let bx = cx + dx;
-                    let by = cy - 1;
-                    let bz = cz + dz;
-                    if self.world.place_block(bx, by, bz, block::BlockId::Basalt) {
-                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
-                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
-                    }
-                }
-            }
-        }
-
-        let core_y = (cy - 3).max(1);
-        if self.world.get_block(cx, core_y, cz) == block::BlockId::Air {
-            self.world.place_block(cx, core_y, cz, block::BlockId::Obsidian);
-            let chunk = (cx.div_euclid(CHUNK_SIZE), cz.div_euclid(CHUNK_SIZE));
-            if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
-        }
-
-        for (chunk_x, chunk_z) in touched_chunks {
-            self.remesh_after_edit(chunk_x * CHUNK_SIZE, cy, chunk_z * CHUNK_SIZE);
-        }
-
-        // Mesh rebuilding stays on the normal per-frame budget (3 subchunks),
-        // instead of rebuilding every affected mesh in one blocking frame.
-        self.status_toast = Some(("Meteorite impact!".into(), 2.5));
     }
 
     fn key_down_event(&mut self, key: KeyCode, mods: KeyMods, repeat: bool) {
