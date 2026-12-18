@@ -368,13 +368,6 @@ enum MenuScreen {
     InGame,
 }
 
-#[derive(Clone, Copy)]
-struct Meteorite {
-    target: Vec3,
-    elapsed: f32,
-    duration: f32,
-}
-
 struct RustCraft {
     ctx: Box<dyn RenderingBackend>,
     atlas: TextureId,
@@ -444,7 +437,6 @@ struct RustCraft {
     recipe_craftable_only: bool,
     recipe_page: usize,
     shift_held: bool,
-    meteorite: Option<Meteorite>,
 }
 
 impl RustCraft {
@@ -795,7 +787,6 @@ impl RustCraft {
             recipe_craftable_only: false,
             recipe_page: 0,
             shift_held: false,
-            meteorite: None,
         };
 
         // The title screen keeps the cursor visible; world meshes are built after a world is selected.
@@ -1347,12 +1338,8 @@ impl RustCraft {
         };
 
         let (cx, cy, cz) = hit.block;
-        self.meteorite = Some(Meteorite {
-            target: vec3(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5),
-            elapsed: 0.0,
-            duration: 1.35,
-        });
-        self.status_toast = Some(("METEORITE INCOMING!".into(), 2.0));
+        let target = vec3(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5);
+        self.apply_meteorite_impact(target);
     }
 
     fn apply_meteorite_impact(&mut self, target: Vec3) {
@@ -1361,7 +1348,6 @@ impl RustCraft {
             target.y.floor() as i32,
             target.z.floor() as i32,
         );
-        let mut touched_chunks: Vec<(i32, i32)> = Vec::new();
         let radius = 4i32;
 
         for dz in -radius..=radius {
@@ -1374,19 +1360,13 @@ impl RustCraft {
                     let by = cy - dy;
                     let bz = cz + dz;
                     if by <= 1 { continue; }
-                    if self.world.break_block(bx, by, bz) {
-                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
-                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
-                    }
+                    self.world.break_block(bx, by, bz);
                 }
                 if dist2 >= 6 && dist2 <= radius * radius {
                     let bx = cx + dx;
                     let by = cy - 1;
                     let bz = cz + dz;
-                    if self.world.place_block(bx, by, bz, block::BlockId::Basalt) {
-                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
-                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
-                    }
+                    self.world.place_block(bx, by, bz, block::BlockId::Basalt);
                 }
             }
         }
@@ -1394,16 +1374,10 @@ impl RustCraft {
         let core_y = (cy - 3).max(1);
         if self.world.get_block(cx, core_y, cz) == block::BlockId::Air {
             self.world.place_block(cx, core_y, cz, block::BlockId::Obsidian);
-            let chunk = (cx.div_euclid(CHUNK_SIZE), cz.div_euclid(CHUNK_SIZE));
-            if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
         }
 
-        for (chunk_x, chunk_z) in touched_chunks {
-            self.remesh_after_edit(chunk_x * CHUNK_SIZE, cy, chunk_z * CHUNK_SIZE);
-        }
-
-        // Mesh rebuilding stays on the normal per-frame budget (3 subchunks),
-        // instead of rebuilding every affected mesh in one blocking frame.
+        // Block edits mark their subchunks dirty. The normal per-frame mesh budget
+        // rebuilds them gradually, avoiding a burst of synchronous remeshing.
         self.status_toast = Some(("Meteorite impact!".into(), 2.5));
     }
 
@@ -1433,16 +1407,6 @@ impl EventHandler for RustCraft {
         }
 
         if self.menu_screen != MenuScreen::InGame { return; }
-
-        if let Some(mut meteorite) = self.meteorite {
-            meteorite.elapsed += dt;
-            if meteorite.elapsed >= meteorite.duration {
-                self.meteorite = None;
-                self.apply_meteorite_impact(meteorite.target);
-            } else {
-                self.meteorite = Some(meteorite);
-            }
-        }
 
         if self.overlay == OverlayMode::None {
             if self.day_cycle_enabled {
