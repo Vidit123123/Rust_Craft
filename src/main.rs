@@ -368,13 +368,6 @@ enum MenuScreen {
     InGame,
 }
 
-#[derive(Clone, Copy)]
-struct Meteorite {
-    target: Vec3,
-    elapsed: f32,
-    duration: f32,
-}
-
 struct RustCraft {
     ctx: Box<dyn RenderingBackend>,
     atlas: TextureId,
@@ -444,7 +437,6 @@ struct RustCraft {
     recipe_craftable_only: bool,
     recipe_page: usize,
     shift_held: bool,
-    meteorite: Option<Meteorite>,
 }
 
 impl RustCraft {
@@ -795,7 +787,6 @@ impl RustCraft {
             recipe_craftable_only: false,
             recipe_page: 0,
             shift_held: false,
-            meteorite: None,
         };
 
         // The title screen keeps the cursor visible; world meshes are built after a world is selected.
@@ -1334,11 +1325,6 @@ impl RustCraft {
         }
     }
     fn admin_spawn_meteorite(&mut self) {
-        if self.meteorite.is_some() {
-            self.status_toast = Some(("A meteorite is already incoming!".into(), 1.8));
-            return;
-        }
-
         let eye = self.player.eye_position();
         let direction = self.player.get_direction();
         let Some(hit) = self.world.raycast(eye, direction) else {
@@ -1347,20 +1333,7 @@ impl RustCraft {
         };
 
         let (cx, cy, cz) = hit.block;
-        self.meteorite = Some(Meteorite {
-            target: vec3(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5),
-            elapsed: 0.0,
-            duration: 1.35,
-        });
-        self.status_toast = Some(("METEORITE INCOMING!".into(), 2.0));
-    }
-
-    fn apply_meteorite_impact(&mut self, target: Vec3) {
-        let (cx, cy, cz) = (
-            target.x.floor() as i32,
-            target.y.floor() as i32,
-            target.z.floor() as i32,
-        );
+        let mut touched_chunks: Vec<(i32, i32)> = Vec::new();
         let radius = 4i32;
 
         for dz in -radius..=radius {
@@ -1373,13 +1346,19 @@ impl RustCraft {
                     let by = cy - dy;
                     let bz = cz + dz;
                     if by <= 1 { continue; }
-                    self.world.break_block(bx, by, bz);
+                    if self.world.break_block(bx, by, bz) {
+                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
+                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+                    }
                 }
                 if dist2 >= 6 && dist2 <= radius * radius {
                     let bx = cx + dx;
                     let by = cy - 1;
                     let bz = cz + dz;
-                    self.world.place_block(bx, by, bz, block::BlockId::Basalt);
+                    if self.world.place_block(bx, by, bz, block::BlockId::Basalt) {
+                        let chunk = (bx.div_euclid(CHUNK_SIZE), bz.div_euclid(CHUNK_SIZE));
+                        if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
+                    }
                 }
             }
         }
@@ -1387,13 +1366,16 @@ impl RustCraft {
         let core_y = (cy - 3).max(1);
         if self.world.get_block(cx, core_y, cz) == block::BlockId::Air {
             self.world.place_block(cx, core_y, cz, block::BlockId::Obsidian);
+            let chunk = (cx.div_euclid(CHUNK_SIZE), cz.div_euclid(CHUNK_SIZE));
+            if !touched_chunks.contains(&chunk) { touched_chunks.push(chunk); }
         }
 
-        // Block edits mark their subchunks dirty. The normal per-frame mesh budget
-        // rebuilds them gradually, avoiding a burst of synchronous remeshing.
-        self.status_toast = Some(("Meteorite impact!".into(), 2.5));
+        for (chunk_x, chunk_z) in touched_chunks {
+            self.remesh_after_edit(chunk_x * CHUNK_SIZE, cy, chunk_z * CHUNK_SIZE);
+        }
+        self.rebuild_dirty_subchunks(usize::MAX);
+        self.status_toast = Some(("ADMIN: Meteorite impact spawned!".into(), 2.5));
     }
-
 }
 
 impl EventHandler for RustCraft {
@@ -1420,16 +1402,6 @@ impl EventHandler for RustCraft {
         }
 
         if self.menu_screen != MenuScreen::InGame { return; }
-
-        if let Some(mut meteorite) = self.meteorite {
-            meteorite.elapsed += dt;
-            if meteorite.elapsed >= meteorite.duration {
-                self.meteorite = None;
-                self.apply_meteorite_impact(meteorite.target);
-            } else {
-                self.meteorite = Some(meteorite);
-            }
-        }
 
         if self.overlay == OverlayMode::None {
             if self.day_cycle_enabled {
@@ -1674,22 +1646,6 @@ impl EventHandler for RustCraft {
                 mvp: vp * model,
                 uv_rect: mobs::part_uv_rect(mobs::MobKind::Skeleton, 0),
                 tint: [mob_light, mob_light, mob_light, 0.0],
-            }));
-            self.ctx.draw(0, self.mob_index_count, 1);
-        }
-
-        // Animated meteorite: accelerating descent, rendered with the shared mob cube mesh.
-        if let Some(meteorite) = self.meteorite {
-            let t = (meteorite.elapsed / meteorite.duration).clamp(0.0, 1.0);
-            let eased = t * t;
-            let pos = meteorite.target + vec3(0.0, 24.0 * (1.0 - eased), 0.0);
-            let model = Mat4::from_translation(pos)
-                * Mat4::from_rotation_y(self.elapsed_time * 3.5)
-                * Mat4::from_scale(Vec3::splat(0.85));
-            self.ctx.apply_uniforms(UniformsSource::table(&MobUniforms {
-                mvp: vp * model,
-                uv_rect: mobs::part_uv_rect(mobs::MobKind::Creeper, 0),
-                tint: [1.0, 0.28, 0.06, 0.0],
             }));
             self.ctx.draw(0, self.mob_index_count, 1);
         }
