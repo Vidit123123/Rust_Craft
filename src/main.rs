@@ -1105,8 +1105,11 @@ impl RustCraft {
                 let pos = h.block;
                 if !self.chest_storage.contains_key(&pos) {
                     let mut slots = [None; 27];
-                    for (i, (item, count)) in tribute_loot(pos.0, pos.1, pos.2).into_iter().enumerate() {
-                        slots[i] = Some((item, count));
+                    // Only meteorite chests sitting on their obsidian core receive tribute loot.
+                    if self.world.get_block(pos.0, pos.1 - 1, pos.2) == block::BlockId::Obsidian {
+                        for (i, (item, count)) in tribute_loot(pos.0, pos.1, pos.2).into_iter().enumerate() {
+                            slots[i] = Some((item, count));
+                        }
                     }
                     self.chest_storage.insert(pos, slots);
                     self.save_chests();
