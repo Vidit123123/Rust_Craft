@@ -1325,11 +1325,6 @@ impl RustCraft {
         }
     }
     fn admin_spawn_meteorite(&mut self) {
-        if self.meteorite.is_some() {
-            self.status_toast = Some(("A meteorite is already incoming!".into(), 1.8));
-            return;
-        }
-
         let eye = self.player.eye_position();
         let direction = self.player.get_direction();
         let Some(hit) = self.world.raycast(eye, direction) else {
@@ -1651,22 +1646,6 @@ impl EventHandler for RustCraft {
                 mvp: vp * model,
                 uv_rect: mobs::part_uv_rect(mobs::MobKind::Skeleton, 0),
                 tint: [mob_light, mob_light, mob_light, 0.0],
-            }));
-            self.ctx.draw(0, self.mob_index_count, 1);
-        }
-
-        // Animated meteorite: accelerating descent, rendered with the shared mob cube mesh.
-        if let Some(meteorite) = self.meteorite {
-            let t = (meteorite.elapsed / meteorite.duration).clamp(0.0, 1.0);
-            let eased = t * t;
-            let pos = meteorite.target + vec3(0.0, 24.0 * (1.0 - eased), 0.0);
-            let model = Mat4::from_translation(pos)
-                * Mat4::from_rotation_y(self.elapsed_time * 3.5)
-                * Mat4::from_scale(Vec3::splat(0.85));
-            self.ctx.apply_uniforms(UniformsSource::table(&MobUniforms {
-                mvp: vp * model,
-                uv_rect: mobs::part_uv_rect(mobs::MobKind::Creeper, 0),
-                tint: [1.0, 0.28, 0.06, 0.0],
             }));
             self.ctx.draw(0, self.mob_index_count, 1);
         }
