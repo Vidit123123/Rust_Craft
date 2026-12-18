@@ -655,16 +655,27 @@ fn generate_block_tiles(atlas: &mut [u8]) {
     fill_noisy_tile(atlas, 109, [218, 114, 114], 10, 255, 609);
     fill_noisy_tile(atlas, 110, [156, 94, 62], 10, 255, 610);
 
-    // 111: Tribute chest icon/block.
-    for y in 3..14 {
-        for x in 2..14 {
-            let edge = x == 2 || x == 13 || y == 3 || y == 13;
-            let band = y == 7 || y == 8;
-            let col = if edge { [78, 48, 24, 255] } else if band { [224, 174, 72, 255] } else { [142, 88, 42, 255] };
+    // 111: Opaque tribute chest block texture (full tile, not a floating icon).
+    fill_noisy_tile(atlas, 111, [142, 88, 42], 8, 255, 611);
+    for y in 0..16 {
+        for x in 0..16 {
+            let edge = x == 0 || x == 15 || y == 0 || y == 15;
+            let band = y == 6 || y == 7 || y == 8;
+            let col = if edge {
+                [78, 48, 24, 255]
+            } else if band {
+                [224, 174, 72, 255]
+            } else {
+                shade([142, 88, 42], (hash2(x as u32, y as u32, 612) % 13) as i32 - 6, 255)
+            };
             set_tile_pixel(atlas, 111, x, y, col);
         }
     }
-    for y in 7..10 { for x in 7..10 { set_tile_pixel(atlas, 111, x, y, [238, 204, 104, 255]); } }
+    for y in 6..10 {
+        for x in 6..10 {
+            set_tile_pixel(atlas, 111, x, y, [238, 204, 104, 255]);
+        }
+    }
 
     // 112..115 leather armor, 116..119 iron armor, 120..123 diamond armor.
     let armor_colors = [
