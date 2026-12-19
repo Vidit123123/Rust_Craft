@@ -421,6 +421,7 @@ struct RustCraft {
     elapsed_time: f32,
 
     last_frame: Instant,
+    autosave_timer: f32,
     fps_smooth: f32,
     frame_ms_smooth: f32,
 
@@ -780,6 +781,7 @@ impl RustCraft {
             day_cycle_enabled: true,
             elapsed_time: 0.0,
             last_frame: Instant::now(),
+            autosave_timer: 0.0,
             fps_smooth: 60.0,
             frame_ms_smooth: 16.6,
             mouse_x: 0.0,
@@ -1472,6 +1474,14 @@ impl EventHandler for RustCraft {
         }
 
         if self.menu_screen != MenuScreen::InGame { return; }
+
+        // Autosave every five seconds, including while an inventory or pause overlay is open.
+        // This also protects progress when the window is closed with the OS close button.
+        self.autosave_timer += dt;
+        if self.autosave_timer >= 5.0 {
+            self.autosave_timer = 0.0;
+            self.save_all();
+        }
 
         if self.overlay == OverlayMode::None {
             if self.day_cycle_enabled {
