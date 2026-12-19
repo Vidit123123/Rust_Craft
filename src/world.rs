@@ -534,6 +534,9 @@ pub struct World {
     pending_gen: HashSet<(i32, i32)>,
     req_tx: Sender<WorkerRequest>,
     res_rx: Receiver<WorkerResponse>,
+    /// While `Some`, `set_block` skips per-edit relighting and only records which columns
+    /// were touched; `end_batch` relights each of them once.
+    batch: Option<HashSet<(i32, i32)>>,
 }
 
 impl World {
@@ -572,6 +575,7 @@ impl World {
             pending_gen: HashSet::new(),
             req_tx,
             res_rx,
+            batch: None,
         };
 
         // Synchronously generate immediate 3x3 spawn area so player spawns standing on terrain.
@@ -742,9 +746,14 @@ impl World {
         }
         col.set_block(lx, wy as usize, lz, block);
         col.modified = true;
-        col.recompute_lighting();
-        // Lighting changes in column can affect multiple vertical subchunks in this column.
-        col.dirty_mask = 0xFF;
+        if let Some(touched) = self.batch.as_mut() {
+            // Bulk edit: lighting and the full dirty mask are applied once in `end_batch`.
+            touched.insert((cx, cz));
+        } else {
+            col.recompute_lighting();
+            // Lighting changes in column can affect multiple vertical subchunks in this column.
+            col.dirty_mask = 0xFF;
+        }
 
         // Mark touching neighbor chunks dirty on border edits.
         let sy = (wy as usize) >> 4;
@@ -768,6 +777,25 @@ impl World {
         }
 
         true
+    }
+
+    /// Start a bulk edit (e.g. a meteor crater). Pair with `end_batch`.
+    pub fn begin_batch(&mut self) {
+        if self.batch.is_none() {
+            self.batch = Some(HashSet::new());
+        }
+    }
+
+    /// Finish a bulk edit: relight every touched column exactly once.
+    pub fn end_batch(&mut self) {
+        if let Some(touched) = self.batch.take() {
+            for key in touched {
+                if let Some(col) = self.chunks.get_mut(&key) {
+                    col.recompute_lighting();
+                    col.dirty_mask = 0xFF;
+                }
+            }
+        }
     }
 
     pub fn break_block(&mut self, wx: i32, wy: i32, wz: i32) -> bool {

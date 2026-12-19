@@ -121,6 +121,32 @@ pub enum BlockId {
     DiamondLeggings = 116,
     DiamondBoots = 117,
     Bed = 118,
+    /// Furnace while it is burning fuel (glowing front, emits light).
+    LitFurnace = 119,
+    Farmland = 120,
+    WheatCrop0 = 121,
+    WheatCrop1 = 122,
+    WheatCrop2 = 123,
+    WheatCrop3 = 124,
+    CarrotCrop0 = 125,
+    CarrotCrop1 = 126,
+    CarrotCrop2 = 127,
+    CarrotCrop3 = 128,
+    PotatoCrop0 = 129,
+    PotatoCrop1 = 130,
+    PotatoCrop2 = 131,
+    PotatoCrop3 = 132,
+    WheatSeeds = 133,
+    Wheat = 134,
+    Bread = 135,
+    Carrot = 136,
+    Potato = 137,
+    BakedPotato = 138,
+    WoodHoe = 139,
+    StoneHoe = 140,
+    IronHoe = 141,
+    DiamondHoe = 142,
+    Spyglass = 143,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -256,13 +282,95 @@ impl BlockId {
             116 => Self::DiamondLeggings,
             117 => Self::DiamondBoots,
             118 => Self::Bed,
+            119 => Self::LitFurnace,
+            120 => Self::Farmland,
+            121 => Self::WheatCrop0,
+            122 => Self::WheatCrop1,
+            123 => Self::WheatCrop2,
+            124 => Self::WheatCrop3,
+            125 => Self::CarrotCrop0,
+            126 => Self::CarrotCrop1,
+            127 => Self::CarrotCrop2,
+            128 => Self::CarrotCrop3,
+            129 => Self::PotatoCrop0,
+            130 => Self::PotatoCrop1,
+            131 => Self::PotatoCrop2,
+            132 => Self::PotatoCrop3,
+            133 => Self::WheatSeeds,
+            134 => Self::Wheat,
+            135 => Self::Bread,
+            136 => Self::Carrot,
+            137 => Self::Potato,
+            138 => Self::BakedPotato,
+            139 => Self::WoodHoe,
+            140 => Self::StoneHoe,
+            141 => Self::IronHoe,
+            142 => Self::DiamondHoe,
+            143 => Self::Spyglass,
             _ => Self::Air,
         }
     }
 
     #[inline]
     pub fn is_solid(self) -> bool {
-        !matches!(self, Self::Air | Self::Water)
+        // Ladders and crops can be walked through (ladders are climbed instead).
+        !matches!(self, Self::Air | Self::Water | Self::Ladder) && !self.is_crop()
+    }
+
+    /// Any growth stage of wheat, carrots or potatoes.
+    #[inline]
+    pub fn is_crop(self) -> bool {
+        matches!(self as u8, 121..=132)
+    }
+
+    /// Growth stage 0..=3 for crop blocks (3 = ripe).
+    #[inline]
+    pub fn crop_stage(self) -> Option<u8> {
+        if self.is_crop() { Some((self as u8 - 121) % 4) } else { None }
+    }
+
+    #[inline]
+    pub fn crop_is_ripe(self) -> bool {
+        self.crop_stage() == Some(3)
+    }
+
+    /// The same crop one growth stage later (None when ripe or not a crop).
+    pub fn crop_next(self) -> Option<BlockId> {
+        match self.crop_stage() {
+            Some(s) if s < 3 => Some(Self::from_u8(self as u8 + 1)),
+            _ => None,
+        }
+    }
+
+    /// The crop block planted by using this item on farmland.
+    pub fn planted_crop(self) -> Option<BlockId> {
+        match self {
+            Self::WheatSeeds => Some(Self::WheatCrop0),
+            Self::Carrot => Some(Self::CarrotCrop0),
+            Self::Potato => Some(Self::PotatoCrop0),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn is_hoe(self) -> bool {
+        matches!(self, Self::WoodHoe | Self::StoneHoe | Self::IronHoe | Self::DiamondHoe)
+    }
+
+    #[inline]
+    pub fn is_climbable(self) -> bool {
+        self == Self::Ladder
+    }
+
+    #[inline]
+    pub fn is_furnace(self) -> bool {
+        matches!(self, Self::Furnace | Self::LitFurnace)
+    }
+
+    /// Blocks a hoe can turn into farmland.
+    #[inline]
+    pub fn is_tillable(self) -> bool {
+        matches!(self, Self::Grass | Self::Dirt | Self::Podzol)
     }
 
     #[inline]
@@ -281,7 +389,7 @@ impl BlockId {
                 | Self::Torch
                 | Self::Ladder
                 | Self::OakFence
-        )
+        ) && !self.is_crop()
     }
 
     #[inline]
@@ -341,7 +449,20 @@ impl BlockId {
                 | Self::LeatherHelmet | Self::LeatherChestplate | Self::LeatherLeggings | Self::LeatherBoots
                 | Self::IronHelmet | Self::IronChestplate | Self::IronLeggings | Self::IronBoots
                 | Self::DiamondHelmet | Self::DiamondChestplate | Self::DiamondLeggings | Self::DiamondBoots
-        )
+                | Self::WheatSeeds
+                | Self::Wheat
+                | Self::Bread
+                | Self::Carrot
+                | Self::Potato
+                | Self::BakedPotato
+                | Self::WoodHoe
+                | Self::StoneHoe
+                | Self::IronHoe
+                | Self::DiamondHoe
+                | Self::Spyglass
+                | Self::Farmland
+                | Self::LitFurnace
+        ) && !self.is_crop()
     }
 
     #[inline]
@@ -355,6 +476,10 @@ impl BlockId {
                 | Self::CookedBeef
                 | Self::RawMutton
                 | Self::CookedMutton
+                | Self::Bread
+                | Self::Carrot
+                | Self::Potato
+                | Self::BakedPotato
         )
     }
 
@@ -365,6 +490,9 @@ impl BlockId {
             Self::CookedMutton => 7.0,
             Self::Pork | Self::RawBeef => 4.0,
             Self::RawMutton | Self::Melon => 3.0,
+            Self::Bread | Self::BakedPotato => 5.0,
+            Self::Carrot => 3.0,
+            Self::Potato => 1.0,
             _ => 0.0,
         }
     }
@@ -377,6 +505,9 @@ impl BlockId {
             Self::Pork | Self::RawBeef => 3.0,
             Self::RawMutton => 2.0,
             Self::Melon => 3.0,
+            Self::Bread | Self::BakedPotato => 5.0,
+            Self::Carrot => 3.0,
+            Self::Potato => 1.0,
             _ => 0.0,
         }
     }
@@ -410,6 +541,10 @@ impl BlockId {
             Self::Bedrock => f32::INFINITY,
             Self::OakLeaves | Self::BirchLeaves | Self::SpruceLeaves | Self::AcaciaLeaves => 0.25,
             Self::Torch | Self::Ladder | Self::GlassPane => 0.25,
+            Self::WheatCrop0 | Self::WheatCrop1 | Self::WheatCrop2 | Self::WheatCrop3
+            | Self::CarrotCrop0 | Self::CarrotCrop1 | Self::CarrotCrop2 | Self::CarrotCrop3
+            | Self::PotatoCrop0 | Self::PotatoCrop1 | Self::PotatoCrop2 | Self::PotatoCrop3 => 0.08,
+            Self::Farmland => 0.6,
             Self::Glass | Self::Snow => 0.4,
             Self::Sand | Self::Cactus => 0.5,
             Self::Gravel | Self::Dirt | Self::Clay | Self::Ice | Self::Glowstone | Self::Wool => 0.6,
@@ -438,6 +573,7 @@ impl BlockId {
             | Self::Bricks
             | Self::ClayBricks
             | Self::Furnace
+            | Self::LitFurnace
             | Self::CoalOre => 3.0,
             Self::CopperOre | Self::CopperBlock | Self::Lantern => 3.0,
             Self::IronOre | Self::GoldOre | Self::Deepslate => 3.5,
@@ -470,11 +606,36 @@ impl BlockId {
             }
             Self::CoalOre => Some(Self::Coal),
             Self::DiamondOre => Some(Self::Diamond),
-            Self::CopperOre => Some(Self::CopperIngot),
-            Self::TinOre => Some(Self::TinIngot),
-            Self::SilverOre => Some(Self::SilverIngot),
+            // Copper, tin and silver ore now drop as ore: smelt them in a furnace.
+            Self::LitFurnace => Some(Self::Furnace),
+            Self::Farmland => Some(Self::Dirt),
+            Self::WheatCrop0 | Self::WheatCrop1 | Self::WheatCrop2 | Self::WheatCrop3 => Some(Self::WheatSeeds),
+            Self::CarrotCrop0 | Self::CarrotCrop1 | Self::CarrotCrop2 | Self::CarrotCrop3 => Some(Self::Carrot),
+            Self::PotatoCrop0 | Self::PotatoCrop1 | Self::PotatoCrop2 | Self::PotatoCrop3 => Some(Self::Potato),
             Self::RedstoneOre => Some(Self::RedstoneDust),
             other => Some(other),
+        }
+    }
+
+    /// Everything collected when this block is broken. Crops give extra yield when ripe;
+    /// every other block gives its single `drops()` item. `roll` is any random u32.
+    pub fn harvest(self, roll: u32) -> Vec<(BlockId, u16)> {
+        let ripe = self.crop_is_ripe();
+        match self {
+            Self::WheatCrop0 | Self::WheatCrop1 | Self::WheatCrop2 | Self::WheatCrop3 => {
+                if ripe {
+                    vec![(Self::Wheat, 1), (Self::WheatSeeds, 1 + (roll % 3) as u16)]
+                } else {
+                    vec![(Self::WheatSeeds, 1)]
+                }
+            }
+            Self::CarrotCrop0 | Self::CarrotCrop1 | Self::CarrotCrop2 | Self::CarrotCrop3 => {
+                vec![(Self::Carrot, if ripe { 2 + (roll % 3) as u16 } else { 1 })]
+            }
+            Self::PotatoCrop0 | Self::PotatoCrop1 | Self::PotatoCrop2 | Self::PotatoCrop3 => {
+                vec![(Self::Potato, if ripe { 2 + (roll % 3) as u16 } else { 1 })]
+            }
+            other => other.drops().map(|d| (d, 1)).into_iter().collect(),
         }
     }
 
@@ -483,6 +644,7 @@ impl BlockId {
         match self {
             Self::Glowstone | Self::Lantern => 15,
             Self::Torch => 14,
+            Self::LitFurnace => 13,
             Self::RedstoneBlock => 7,
             _ => 0,
         }
@@ -492,6 +654,7 @@ impl BlockId {
     pub fn light_attenuation(self) -> u8 {
         match self {
             Self::Air | Self::Glass | Self::GlassPane | Self::Torch | Self::Ladder | Self::OakFence => 0,
+            b if b.is_crop() => 0,
             Self::Water
             | Self::OakLeaves
             | Self::BirchLeaves
@@ -657,7 +820,45 @@ impl BlockId {
             Self::DiamondChestplate => 121,
             Self::DiamondLeggings => 122,
             Self::DiamondBoots => 123,
-            Self::Bed => 124,
+            // Top view with pillow and blanket, plain planks underneath, frame/mattress side view.
+            Self::Bed => match face {
+                Face::Top => 126,
+                Face::Bottom => 10,
+                _ => 125,
+            },
+            Self::LitFurnace => match face {
+                Face::Top | Face::Bottom => 3,
+                Face::South => 223,
+                _ => 4,
+            },
+            Self::Farmland => match face {
+                Face::Top => 224,
+                _ => 2,
+            },
+            // Crops only draw their sides; top/bottom use the blank tile 127.
+            Self::WheatCrop0 | Self::WheatCrop1 | Self::WheatCrop2 | Self::WheatCrop3 => match face {
+                Face::Top | Face::Bottom => 127,
+                _ => 225 + self.crop_stage().unwrap_or(0),
+            },
+            Self::CarrotCrop0 | Self::CarrotCrop1 | Self::CarrotCrop2 | Self::CarrotCrop3 => match face {
+                Face::Top | Face::Bottom => 127,
+                _ => 229 + self.crop_stage().unwrap_or(0),
+            },
+            Self::PotatoCrop0 | Self::PotatoCrop1 | Self::PotatoCrop2 | Self::PotatoCrop3 => match face {
+                Face::Top | Face::Bottom => 127,
+                _ => 233 + self.crop_stage().unwrap_or(0),
+            },
+            Self::WheatSeeds => 237,
+            Self::Wheat => 238,
+            Self::Bread => 239,
+            Self::Carrot => 240,
+            Self::Potato => 241,
+            Self::BakedPotato => 242,
+            Self::WoodHoe => 243,
+            Self::StoneHoe => 244,
+            Self::IronHoe => 245,
+            Self::DiamondHoe => 246,
+            Self::Spyglass => 247,
         }
     }
 
@@ -672,7 +873,9 @@ impl BlockId {
             Self::Cactus => 24,
             Self::CraftingTable => 27,
             Self::Bookshelf => 71,
-            Self::Furnace => 74,
+            Self::Furnace | Self::LitFurnace => 74,
+            Self::Bed => 124,
+            b if b.is_crop() => b.tile_for_face(Face::South),
             _ => self.tile_for_face(Face::Top),
         }
     }
@@ -822,6 +1025,25 @@ impl BlockId {
             Self::DiamondLeggings => "Diamond Leggings",
             Self::DiamondBoots => "Diamond Boots",
             Self::Bed => "Bed",
+            Self::LitFurnace => "Furnace (Lit)",
+            Self::Farmland => "Farmland",
+            Self::WheatCrop0 | Self::WheatCrop1 | Self::WheatCrop2 => "Young Wheat",
+            Self::WheatCrop3 => "Ripe Wheat",
+            Self::CarrotCrop0 | Self::CarrotCrop1 | Self::CarrotCrop2 => "Young Carrots",
+            Self::CarrotCrop3 => "Ripe Carrots",
+            Self::PotatoCrop0 | Self::PotatoCrop1 | Self::PotatoCrop2 => "Young Potatoes",
+            Self::PotatoCrop3 => "Ripe Potatoes",
+            Self::WheatSeeds => "Wheat Seeds",
+            Self::Wheat => "Wheat",
+            Self::Bread => "Bread",
+            Self::Carrot => "Carrot",
+            Self::Potato => "Potato",
+            Self::BakedPotato => "Baked Potato",
+            Self::WoodHoe => "Wooden Hoe",
+            Self::StoneHoe => "Stone Hoe",
+            Self::IronHoe => "Iron Hoe",
+            Self::DiamondHoe => "Diamond Hoe",
+            Self::Spyglass => "Spyglass",
         }
     }
 }

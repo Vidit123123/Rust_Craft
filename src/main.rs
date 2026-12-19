@@ -8,7 +8,9 @@ use miniquad::*;
 mod atlas;
 mod block;
 mod crafting;
+mod furnace;
 mod inventory;
+mod meteor;
 mod mining;
 mod mobs;
 mod noise;
@@ -50,6 +52,14 @@ fn next_world_slot() -> Option<u8> {
 fn load_hunger(path: &Path) -> f32 {
     std::fs::read(path).ok().filter(|d| d.len() == 4)
         .map(|d| f32::from_le_bytes(d[..4].try_into().unwrap()).clamp(0.0, 20.0)).unwrap_or(20.0)
+}
+
+/// A different seed every session so meteor rolls aren't the same each launch.
+fn meteor_seed() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_nanos() as u64 ^ (d.as_secs() << 7)) as u32)
+        .unwrap_or(0xC0FF_EE11)
 }
 
 fn tribute_loot(x: i32, y: i32, z: i32) -> Vec<(block::BlockId, u16)> {
@@ -427,10 +437,14 @@ struct RustCraft {
     mob_head_bindings: Bindings,
     mob_index_count: i32,
     mobs: Mobs,
+    meteors: meteor::MeteorSystem,
     health: f32, // 20 = 10 hearts
     hunger: f32, // 20 = 10 food icons
-    hunger_timer: f32,
+    hunger_distance: f32,
     hurt_flash: f32,
+    /// Meteor impact feedback: camera shake strength and orange screen flash (both decay to 0).
+    quake: f32,
+    impact_flash: f32,
     regen_timer: f32,
     attack_cd: f32,
     spawn_pos: Vec3,
@@ -779,10 +793,13 @@ impl RustCraft {
             mob_head_bindings,
             mob_index_count,
             mobs: Mobs::new(0x9E37_79B9),
+            meteors: meteor::MeteorSystem::new(meteor_seed()),
             health: 20.0,
             hunger: 20.0,
-            hunger_timer: 0.0,
+            hunger_distance: 0.0,
             hurt_flash: 0.0,
+            quake: 0.0,
+            impact_flash: 0.0,
             regen_timer: 0.0,
             attack_cd: 0.0,
             spawn_pos: vec3(8.5, spawn_y, 8.5),
@@ -913,6 +930,35 @@ impl RustCraft {
         self.rebuild_dirty_subchunks(6);
     }
 
+    /// A meteor hit `target`: dig the crater, stock its loot chest, shake the player if close.
+    fn meteor_impact(&mut self, target: (i32, i32, i32)) {
+        let Some(crash) = meteor::crash(&mut self.world, target) else {
+            return; // the area unloaded while the rock was falling
+        };
+        let (x, y, z) = crash.chest;
+        let path = self.chest_save_path(x, y, z);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        meteor::meteor_chest_inventory(x, y, z).save(&path);
+
+        // No synchronous remesh here: the crater's chunks are marked dirty and the normal
+        // per-frame budget (3 subchunks / 5 ms) rebuilds them over the next few frames, so the
+        // impact never stalls a frame.
+        let p = self.player.position;
+        let d = ((p.x - target.0 as f32).powi(2) + (p.z - target.2 as f32).powi(2)).sqrt();
+        let near = (1.0 - d / 90.0).clamp(0.0, 1.0);
+        self.quake = self.quake.max(near * near * 1.2 + 0.1 * near);
+        self.impact_flash = self.impact_flash.max(near * 0.55);
+        if d < 9.0 {
+            self.damage_player(((9.0 - d) * 1.2).min(8.0));
+        }
+        self.status_toast = Some((
+            format!("Meteorite landed {d:.0} blocks away - loot chest at {x}, {y}, {z}"),
+            9.0,
+        ));
+    }
+
     fn damage_player(&mut self, amount: f32) {
         let armor_reduction = (self.inventory.armor_points() as f32 * 0.04).min(0.60);
         self.health -= amount * (1.0 - armor_reduction);
@@ -930,7 +976,7 @@ impl RustCraft {
         self.player.fall_damage = 0.0;
         self.health = 20.0;
         self.hunger = 20.0;
-        self.hunger_timer = 0.0;
+        self.hunger_distance = 0.0;
         self.mobs.list.clear();
         self.status_toast = Some(("You died! Respawned at spawn (items kept)".into(), 4.0));
     }
@@ -1187,11 +1233,16 @@ impl RustCraft {
         self.chest_inventory = Inventory::default();
         self.open_chest = None;
         self.hunger = load_hunger(&save_dir.join("hunger.bin"));
-        self.hunger_timer = 0.0;
+        self.hunger_distance = 0.0;
         self.health = 20.0;
         self.hurt_flash = 0.0;
+        self.quake = 0.0;
+        self.impact_flash = 0.0;
         self.regen_timer = 0.0;
         self.mobs = Mobs::new(0x9E37_79B9);
+        // Meteor dice: one roll right after loading, then one every 20 minutes of play.
+        self.meteors = meteor::MeteorSystem::new(meteor_seed());
+        self.meteors.on_world_loaded();
         self.cursor = None;
         self.selected_slot = 0;
         self.craft_grid = [None; 9];
@@ -1376,6 +1427,8 @@ impl EventHandler for RustCraft {
 
         self.elapsed_time += dt;
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
+        self.quake = (self.quake - dt * 0.9).max(0.0);
+        self.impact_flash = (self.impact_flash - dt * 1.6).max(0.0);
         self.attack_cd = (self.attack_cd - dt).max(0.0);
         if raw_dt > 0.0001 {
             let inst_fps = (1.0 / raw_dt).min(999.0);
@@ -1396,17 +1449,23 @@ impl EventHandler for RustCraft {
             if self.day_cycle_enabled {
                 self.time_of_day = (self.time_of_day + dt / 480.0) % 1.0;
             }
+            let previous_position = self.player.position;
             self.player.update(dt, &self.world);
 
-            // Survival: fall damage, hunger, hunger-gated regeneration, and mobs.
+            // Survival: fall damage, distance-based hunger, hunger-gated regeneration, and mobs.
             let fall = std::mem::take(&mut self.player.fall_damage);
             if fall > 0.0 {
                 self.damage_player(fall);
             }
-            let activity = if self.player.sprint_held && self.player.forward { 2.0 } else { 1.0 };
-            self.hunger_timer += dt * activity;
-            while self.hunger_timer >= 12.0 {
-                self.hunger_timer -= 12.0;
+            let travelled = glam::Vec2::new(
+                self.player.position.x - previous_position.x,
+                self.player.position.z - previous_position.z,
+            ).length();
+            if !self.player.flying {
+                self.hunger_distance += travelled;
+            }
+            while self.hunger_distance >= 50.0 {
+                self.hunger_distance -= 50.0;
                 self.hunger = (self.hunger - 1.0).max(0.0);
             }
             self.regen_timer += dt;
@@ -1446,6 +1505,15 @@ impl EventHandler for RustCraft {
                 self.rebuild_dirty_subchunks(8);
             }
 
+            // Random meteorite strikes (rolled on load and every 20 minutes of play).
+            let mev = self.meteors.update(dt, &self.world, [p.x, p.y, p.z], self.render_distance);
+            if !mev.spawned.is_empty() {
+                self.status_toast = Some(("A meteor streaks across the sky!".into(), 4.0));
+            }
+            for target in mev.impacts {
+                self.meteor_impact(target);
+            }
+
             // Hold-to-mine (with break time + delay) / hold-to-place repeat
             self.update_mining(dt);
             self.place_cooldown = (self.place_cooldown - dt).max(0.0);
@@ -1473,7 +1541,12 @@ impl EventHandler for RustCraft {
         let aspect = sw / sh.max(1.0);
         let far = (self.render_distance as f32 + 2.0) * 16.0;
         let projection = Mat4::perspective_rh_gl(self.player.current_fov.to_radians(), aspect, 0.1, far);
-        let view = self.player.get_view_matrix();
+        let mut view = self.player.get_view_matrix();
+        if self.quake > 0.0 {
+            let t = self.elapsed_time;
+            let a = self.quake * self.quake.min(1.0) * 0.12;
+            view = Mat4::from_translation(vec3((t * 53.0).sin() * a, (t * 61.0).cos() * a, 0.0)) * view;
+        }
         let vp = projection * view;
         let frustum = Frustum::from_view_proj(vp);
 
@@ -1639,6 +1712,36 @@ impl EventHandler for RustCraft {
             self.ctx.draw(0, self.mob_index_count, 1);
         }
 
+        // 2d. Falling meteors: a spinning glowing rock with a long, smoothly tapering fiery
+        // trail (many small overlapping cubes, so it reads as one continuous streak).
+        for mt in &self.meteors.falling {
+            let pos = vec3(mt.pos[0], mt.pos[1], mt.pos[2]);
+            let dir = vec3(mt.vel[0], mt.vel[1], mt.vel[2]).normalize_or_zero();
+            let t = self.elapsed_time;
+            let spin = Mat4::from_rotation_y(t * 2.4) * Mat4::from_rotation_x(t * 1.7);
+            let uv_rect = mobs::part_uv_rect(mobs::MobKind::Spider, 3);
+            // Grows from a speck as it enters the sky instead of popping in at full size.
+            let grow = (mt.age / 0.8).clamp(0.15, 1.0);
+            const SEGMENTS: i32 = 28;
+            for i in (1..=SEGMENTS).rev() {
+                let f = i as f32 / SEGMENTS as f32; // 0 = head, 1 = tail end
+                let flicker = 1.0 + 0.12 * (t * 40.0 + i as f32 * 1.7).sin();
+                let size = (2.4 * (1.0 - f).powf(0.8) + 0.25) * flicker * grow;
+                let tint = [1.0, 0.30 + 0.55 * (1.0 - f), 0.05 + 0.35 * (1.0 - f) * (1.0 - f), 0.85 - 0.25 * f];
+                let at = pos - dir * (f * 26.0);
+                let model = Mat4::from_translation(at) * spin * Mat4::from_scale(vec3(size, size, size));
+                self.ctx.apply_uniforms(UniformsSource::table(&MobUniforms { mvp: vp * model, uv_rect, tint }));
+                self.ctx.draw(0, self.mob_index_count, 1);
+            }
+            // Hot core and a larger soft glow shell around it.
+            let pulse = 1.0 + 0.06 * (t * 12.0).sin();
+            for (size, tint) in [(3.0 * pulse * grow, [1.0, 0.55, 0.20, 0.25]), (2.2 * grow, [1.0, 0.85, 0.55, 0.0])] {
+                let model = Mat4::from_translation(pos) * spin * Mat4::from_scale(vec3(size, size, size));
+                self.ctx.apply_uniforms(UniformsSource::table(&MobUniforms { mvp: vp * model, uv_rect, tint }));
+                self.ctx.draw(0, self.mob_index_count, 1);
+            }
+        }
+
         // 3. Translucent pass (Water & Ice, back-to-front)
         self.ctx.apply_pipeline(&self.trans_pipeline);
         for &(_, key) in visible_keys.iter().rev() {
@@ -1701,6 +1804,9 @@ impl EventHandler for RustCraft {
             self.ui_batch.rect(0.0, 0.0, sw, sh, [28, 78, 156, 72]);
         }
 
+        if self.impact_flash > 0.0 {
+            self.ui_batch.rect(0.0, 0.0, sw, sh, [255, 170, 70, (self.impact_flash * 160.0) as u8]);
+        }
         if self.hurt_flash > 0.0 {
             let a = (self.hurt_flash / 0.3 * 110.0) as u8;
             self.ui_batch.rect(0.0, 0.0, sw, sh, [200, 20, 20, a]);
@@ -1763,7 +1869,8 @@ impl EventHandler for RustCraft {
                 ),
             ];
             let box_h = lines.len() as f32 * 18.0 + 12.0;
-            self.ui_batch.rect(8.0, 8.0, 560.0, box_h, [14, 16, 22, 175]);
+            let box_w = lines.iter().map(|l| ui::text_pixel_width(l, 1.8)).fold(0.0, f32::max) + 16.0;
+            self.ui_batch.rect(8.0, 8.0, box_w, box_h, [14, 16, 22, 175]);
             for (i, line) in lines.iter().enumerate() {
                 self.ui_batch.text_shadow(16.0, 15.0 + i as f32 * 18.0, 1.8, line, [235, 240, 248, 255]);
             }
@@ -1773,16 +1880,28 @@ impl EventHandler for RustCraft {
             } else {
                 "Click game to capture mouse | E Inventory | F3 Info | Esc Menu"
             };
-            self.ui_batch.rect(8.0, 8.0, 530.0, 24.0, [14, 16, 22, 140]);
+            let hint_w = ui::text_pixel_width(hint, 1.6) + 12.0;
+            self.ui_batch.rect(8.0, 8.0, hint_w, 24.0, [14, 16, 22, 140]);
             self.ui_batch.text_shadow(14.0, 14.0, 1.6, hint, [235, 240, 248, 240]);
         }
 
-        if let Some((msg, _)) = &self.status_toast {
-            let tw = ui::text_pixel_width(msg, 1.8);
+        if let Some((msg, ttl)) = &self.status_toast {
+            // Above the hearts/hotbar (never over the info panel), clamped to the window and
+            // fading out during its last half second.
+            let scale = 1.8;
+            let max_chars = (((sw - 40.0) / (6.0 * scale)).floor() as usize).max(8);
+            let shown: String = if msg.chars().count() > max_chars {
+                msg.chars().take(max_chars - 3).collect::<String>() + "..."
+            } else {
+                msg.clone()
+            };
+            let fade = (ttl / 0.5).clamp(0.0, 1.0);
+            let tw = ui::text_pixel_width(&shown, scale);
+            let ty = sh - 44.0 - 16.0 - 40.0 - 34.0;
             self.ui_batch
-                .rect((sw - tw) * 0.5 - 10.0, 42.0, tw + 20.0, 26.0, [16, 20, 28, 200]);
+                .rect((sw - tw) * 0.5 - 10.0, ty, tw + 20.0, 26.0, [16, 20, 28, (200.0 * fade) as u8]);
             self.ui_batch
-                .text_shadow((sw - tw) * 0.5, 49.0, 1.8, msg, [165, 245, 175, 255]);
+                .text_shadow((sw - tw) * 0.5, ty + 7.0, scale, &shown, [165, 245, 175, (255.0 * fade) as u8]);
         }
 
         match self.overlay {
@@ -1889,12 +2008,28 @@ impl EventHandler for RustCraft {
                     }
                     return;
                 }
+                KeyCode::F => {
+                    self.player.flying = !self.player.flying;
+                    self.player.velocity.y = 0.0;
+                    self.player.fall_peak = self.player.position.y;
+                    self.status_toast = Some((
+                        if self.player.flying { "Flying enabled (Space up, Shift down)" } else { "Flying disabled" }.into(),
+                        2.0,
+                    ));
+                    return;
+                }
                 KeyCode::F3 => {
                     self.show_debug = !self.show_debug;
                     return;
                 }
                 KeyCode::F5 => {
                     self.trigger_save();
+                    return;
+                }
+                KeyCode::F8 => {
+                    // Test/cheat key: skip the dice and send a meteor now.
+                    self.meteors.force();
+                    self.status_toast = Some(("Meteor on its way (F8)...".into(), 2.5));
                     return;
                 }
                 KeyCode::Q => {

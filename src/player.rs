@@ -28,6 +28,7 @@ pub struct Player {
     pub sensitivity: f32,
 
     pub grounded: bool,
+    pub flying: bool,
     pub in_water: bool,
     pub eyes_in_water: bool,
 
@@ -65,6 +66,7 @@ impl Player {
             pitch: -0.12,
             sensitivity: 0.0022,
             grounded: false,
+            flying: false,
             in_water: false,
             eyes_in_water: false,
             forward: false,
@@ -252,7 +254,10 @@ impl Player {
         self.velocity.x = wish_dir.x * move_speed;
         self.velocity.z = wish_dir.z * move_speed;
 
-        if self.in_water {
+        if self.flying {
+            self.velocity.y = if self.jump_held { 6.0 } else if self.sneak_held { -6.0 } else { 0.0 };
+            self.grounded = false;
+        } else if self.in_water {
             self.velocity.y -= WATER_GRAVITY * dt;
             if self.jump_held {
                 self.velocity.y = SWIM_UP_SPEED;
@@ -337,7 +342,9 @@ impl Player {
         }
 
         // Fall damage: every block fallen beyond 3 costs 1 health point (half a heart).
-        if self.in_water {
+        if self.flying {
+            self.fall_peak = self.position.y;
+        } else if self.in_water {
             self.fall_peak = self.position.y;
         } else if self.grounded {
             let drop = self.fall_peak - self.position.y;
@@ -351,7 +358,7 @@ impl Player {
 
         // View bobbing when walking on ground.
         let horiz_speed = vec3(self.velocity.x, 0.0, self.velocity.z).length();
-        if self.grounded && horiz_speed > 0.2 {
+        if !self.flying && self.grounded && horiz_speed > 0.2 {
             self.bob_phase += dt * horiz_speed * 1.45;
             self.bob_strength += (1.0 - self.bob_strength) * (dt * 8.0).min(1.0);
         } else {

@@ -136,7 +136,7 @@ fn draw_armor_icon(atlas: &mut [u8], tile: u8, material: usize, part: usize) {
 }
 
 fn generate_block_tiles(atlas: &mut [u8]) {
-    draw_bed_tile(atlas, 124);
+    draw_bed_tiles(atlas);
     // 0: Grass Top
     fill_noisy_tile(atlas, 0, [96, 168, 62], 18, 255, 10);
     for y in 0..16 {
@@ -886,7 +886,7 @@ fn draw_sword_tile(atlas: &mut [u8], tile: u8, blade: [u8; 3], edge: [u8; 3]) {
 
 /// Adds subtle per-pixel grain after scaling the original 16x16 patterns.
 fn add_fine_texture_detail(atlas: &mut [u8]) {
-    for tile in 0u8..=124 {
+    for tile in 0u8..=126 {
         // Keep the solid UI sampling tile perfectly uniform.
         if tile == SOLID_WHITE_TILE {
             continue;
@@ -1032,7 +1032,7 @@ fn generate_font_tiles(atlas: &mut [u8]) {
 /// This keeps locally customized block and item textures when migrating to 64px tiles.
 fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
     let mut upgraded = vec![0u8; ATLAS_SIZE * ATLAS_SIZE * 4];
-    let legacy_size = (source.len() / 4).isqrt();
+    let legacy_size = ((source.len() / 4) as f64).sqrt() as usize;
     let scale = ATLAS_SIZE / legacy_size;
 
     for y in 0..legacy_size {
@@ -1059,20 +1059,91 @@ fn upscale_legacy_atlas(source: &[u8]) -> Vec<u8> {
 }
 
 /// Draws a red-and-white bed icon on the 16x16 logical tile grid.
+const BED_WOOD_DARK: [u8; 4] = [78, 48, 24, 255];
+const BED_WOOD: [u8; 4] = [138, 90, 46, 255];
+const BED_WOOD_LIGHT: [u8; 4] = [176, 122, 68, 255];
+const BED_RED_DARK: [u8; 4] = [128, 30, 36, 255];
+const BED_RED: [u8; 4] = [186, 44, 52, 255];
+const BED_RED_LIGHT: [u8; 4] = [222, 78, 82, 255];
+const BED_WHITE: [u8; 4] = [244, 240, 228, 255];
+const BED_WHITE_SHADE: [u8; 4] = [208, 204, 190, 255];
+
+/// Inventory icon (tile 124): a bed seen from the side, on a transparent background.
 fn draw_bed_tile(atlas: &mut [u8], tile: u8) {
-    // Wooden frame and legs.
-    for y in 10..14 { for x in 1..15 {
-        let c = if y == 10 || y == 13 || x == 1 || x == 14 { [92, 58, 30, 255] } else { [142, 92, 48, 255] };
+    for y in 0..16 { for x in 0..16 { set_tile_pixel(atlas, tile, x, y, [0, 0, 0, 0]); } }
+    // Headboard (left, tall) and footboard (right, short).
+    for y in 3..14 { for x in 1..3 {
+        set_tile_pixel(atlas, tile, x, y, if x == 1 { BED_WOOD_LIGHT } else { BED_WOOD });
+    }}
+    for x in 1..3 { set_tile_pixel(atlas, tile, x, 3, BED_WOOD_LIGHT); }
+    for y in 8..14 { for x in 13..15 {
+        set_tile_pixel(atlas, tile, x, y, if x == 13 { BED_WOOD } else { BED_WOOD_DARK });
+    }}
+    // Frame rail and legs.
+    for x in 1..15 { set_tile_pixel(atlas, tile, x, 11, BED_WOOD); set_tile_pixel(atlas, tile, x, 12, BED_WOOD_DARK); }
+    for y in 13..15 { for x in [1, 2, 13, 14] { set_tile_pixel(atlas, tile, x, y, BED_WOOD_DARK); } }
+    // Mattress.
+    for y in 9..11 { for x in 3..13 {
+        set_tile_pixel(atlas, tile, x, y, if y == 10 { BED_WHITE_SHADE } else { BED_WHITE });
+    }}
+    // Pillow.
+    for y in 7..9 { for x in 3..7 {
+        let corner = (x == 3 || x == 6) && y == 7;
+        if !corner { set_tile_pixel(atlas, tile, x, y, if y == 8 { BED_WHITE_SHADE } else { BED_WHITE }); }
+    }}
+    // Blanket draped over the foot half, with a folded light edge and a hanging flap.
+    for y in 7..11 { for x in 7..13 {
+        let c = if y == 7 { BED_RED_LIGHT } else if y == 10 { BED_RED_DARK } else if (x + y) % 4 == 0 { BED_RED_LIGHT } else { BED_RED };
         set_tile_pixel(atlas, tile, x, y, c);
     }}
-    // White pillow and red blanket, viewed from above.
-    for y in 3..10 { for x in 2..14 {
-        let c = if y <= 4 && (3..=7).contains(&x) { [242, 238, 224, 255] }
-            else if x == 2 || x == 13 || y == 9 { [132, 34, 38, 255] }
-            else if (x + y) % 5 == 0 { [218, 72, 76, 255] }
-            else { [190, 48, 54, 255] };
-        set_tile_pixel(atlas, tile, x, y, c);
+    for x in 8..12 { set_tile_pixel(atlas, tile, x, 11, BED_RED); }
+}
+
+/// Side face (tile 125): blanket on top, white mattress, wooden frame with corner legs.
+fn draw_bed_side(atlas: &mut [u8], tile: u8) {
+    for y in 0..16 { for x in 0..16 {
+        let n = (hash2(x as u32, y as u32, 1250) % 3) as i32 - 1;
+        let c = match y {
+            0 => BED_RED_LIGHT,
+            1..=4 => if (x + y) % 4 == 0 { BED_RED_LIGHT } else { BED_RED },
+            5 => BED_RED_DARK,
+            6..=8 => if y == 8 { BED_WHITE_SHADE } else { BED_WHITE },
+            9 => BED_WOOD_LIGHT,
+            10 => BED_WOOD,
+            11..=14 => {
+                if x <= 2 || x >= 13 { if x == 0 || x == 15 { BED_WOOD_DARK } else { BED_WOOD } }
+                else { [58, 36, 20, 255] }
+            }
+            _ => BED_WOOD_DARK,
+        };
+        set_tile_pixel(atlas, tile, x, y, shade([c[0], c[1], c[2]], n * 2, 255));
     }}
+}
+
+/// Top face (tile 126): wooden frame, white pillow at the head, red blanket with a folded edge.
+fn draw_bed_top(atlas: &mut [u8], tile: u8) {
+    for y in 0..16 { for x in 0..16 {
+        let n = (hash2(x as u32, y as u32, 1260) % 3) as i32 - 1;
+        let frame = x == 0 || x == 15 || y == 0 || y == 15;
+        let c = if frame { if y == 0 { BED_WOOD_LIGHT } else { BED_WOOD_DARK } }
+            else if y <= 5 {
+                // pillow
+                let edge = y == 5 || x == 1 || x == 14;
+                if (3..=12).contains(&x) && y >= 1 { if edge { BED_WHITE_SHADE } else { BED_WHITE } } else { BED_WOOD }
+            }
+            else if y == 6 || y == 7 { if y == 6 { BED_WHITE } else { BED_RED_LIGHT } } // folded sheet over the blanket
+            else if y == 14 { BED_RED_DARK }
+            else if (x + y) % 5 == 0 { BED_RED_LIGHT }
+            else if x == 1 || x == 14 { BED_RED_DARK }
+            else { BED_RED };
+        set_tile_pixel(atlas, tile, x, y, shade([c[0], c[1], c[2]], n * 2, 255));
+    }}
+}
+
+fn draw_bed_tiles(atlas: &mut [u8]) {
+    draw_bed_tile(atlas, 124);
+    draw_bed_side(atlas, 125);
+    draw_bed_top(atlas, 126);
 }
 
 /// Refreshes only armor icon tiles, preserving the rest of an existing atlas.
@@ -1084,9 +1155,329 @@ fn repair_armor_tiles(atlas: &mut [u8]) {
     }
 }
 
-fn repair_bed_tile(atlas: &mut [u8]) { draw_bed_tile(atlas, 124); }
+fn repair_bed_tile(atlas: &mut [u8]) { draw_bed_tiles(atlas); }
 
-/// Ensures `assets/textures/atlas.png` exists on disk, then loads it from the PNG file.
+
+// ============================================================
+// FARMING / FURNACE / SPYGLASS TILES (ids 223..=247)
+// ============================================================
+
+/// First and last atlas tile used by the farming/furnace/tool art below.
+pub const EXTRA_TILE_FIRST: u8 = 223;
+pub const EXTRA_TILE_LAST: u8 = 247;
+
+fn px(atlas: &mut [u8], tile: u8, x: usize, y: usize, rgb: [u8; 3]) {
+    set_tile_pixel(atlas, tile, x, y, [rgb[0], rgb[1], rgb[2], 255]);
+}
+
+fn tile_is_empty(atlas: &[u8], tile: u8) -> bool {
+    let ox = (tile as usize % TILES_PER_ROW) * TILE_SIZE;
+    let oy = (tile as usize / TILES_PER_ROW) * TILE_SIZE;
+    for y in 0..TILE_SIZE {
+        let row = ((oy + y) * ATLAS_SIZE + ox) * 4;
+        for x in 0..TILE_SIZE {
+            if atlas[row + x * 4 + 3] != 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn copy_tile(atlas: &mut [u8], src: u8, dst: u8) {
+    let sx = (src as usize % TILES_PER_ROW) * TILE_SIZE;
+    let sy = (src as usize / TILES_PER_ROW) * TILE_SIZE;
+    let dx = (dst as usize % TILES_PER_ROW) * TILE_SIZE;
+    let dy = (dst as usize / TILES_PER_ROW) * TILE_SIZE;
+    for y in 0..TILE_SIZE {
+        for x in 0..TILE_SIZE {
+            let a = ((sy + y) * ATLAS_SIZE + sx + x) * 4;
+            let b = ((dy + y) * ATLAS_SIZE + dx + x) * 4;
+            let px4: [u8; 4] = [atlas[a], atlas[a + 1], atlas[a + 2], atlas[a + 3]];
+            atlas[b..b + 4].copy_from_slice(&px4);
+        }
+    }
+}
+
+fn draw_lit_furnace_front(atlas: &mut [u8], tile: u8) {
+    copy_tile(atlas, 74, tile);
+    // Fire mouth: dark rim on top, hot orange body, bright yellow-white at the bottom.
+    for y in 9..14usize {
+        for x in 4..12usize {
+            let flick = hash2(x as u32, y as u32, 7) % 3;
+            let col = match y {
+                9 => [92, 34, 16],
+                10 => if flick == 0 { [255, 190, 60] } else { [214, 74, 20] },
+                11 => if flick == 0 { [255, 210, 90] } else { [240, 120, 28] },
+                12 => if flick == 2 { [255, 238, 150] } else { [255, 176, 48] },
+                _ => [255, 226, 120],
+            };
+            px(atlas, tile, x, y, col);
+        }
+    }
+    // Warm glow bleeding onto the stone around the opening.
+    for x in 3..13usize {
+        px(atlas, tile, x, 14, [176, 112, 70]);
+    }
+}
+
+fn draw_farmland_top(atlas: &mut [u8], tile: u8) {
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let n = (hash2(x as u32, y as u32, 311) % 9) as i32 - 4;
+            let furrow = y % 4 == 0;
+            let base: [u8; 3] = if furrow { [62, 40, 26] } else { [104, 68, 42] };
+            px(atlas, tile, x, y, [
+                (base[0] as i32 + n).clamp(0, 255) as u8,
+                (base[1] as i32 + n).clamp(0, 255) as u8,
+                (base[2] as i32 + n).clamp(0, 255) as u8,
+            ]);
+        }
+    }
+}
+
+/// Wheat stalks standing on the bottom edge. Stage 0 = sprouts, 3 = golden ripe ears.
+fn draw_wheat_stage(atlas: &mut [u8], tile: u8, stage: usize) {
+    let heights = [3usize, 6, 9, 12][stage];
+    let stalk: [u8; 3] = match stage {
+        0 => [96, 176, 58],
+        1 => [88, 168, 52],
+        2 => [150, 178, 62],
+        _ => [200, 170, 70],
+    };
+    for (i, &x) in [1usize, 4, 7, 10, 13].iter().enumerate() {
+        let h = heights - (i % 2) * if stage >= 2 { 1 } else { 0 };
+        for dy in 0..h {
+            let y = 15 - dy;
+            px(atlas, tile, x, y, if dy % 3 == 1 { shade_rgb(stalk, -22) } else { stalk });
+        }
+        // Little leaf pixels.
+        if stage >= 1 && h > 3 {
+            px(atlas, tile, x.saturating_sub(1), 15 - h / 2, shade_rgb(stalk, 10));
+            px(atlas, tile, (x + 1).min(15), 14 - h / 3, shade_rgb(stalk, 10));
+        }
+        // Ripe ears.
+        if stage == 3 {
+            let top = 15 - h;
+            for (k, col) in [[236, 200, 84], [222, 180, 64], [206, 160, 52]].iter().enumerate() {
+                px(atlas, tile, x, top.saturating_sub(k), *col);
+            }
+            px(atlas, tile, x.saturating_sub(1), top, [226, 188, 72]);
+            px(atlas, tile, (x + 1).min(15), top, [226, 188, 72]);
+        }
+    }
+}
+
+fn shade_rgb(c: [u8; 3], d: i32) -> [u8; 3] {
+    [
+        (c[0] as i32 + d).clamp(0, 255) as u8,
+        (c[1] as i32 + d).clamp(0, 255) as u8,
+        (c[2] as i32 + d).clamp(0, 255) as u8,
+    ]
+}
+
+/// Leafy root crops. `root` is the colour of the vegetable peeking out at ripe stage.
+fn draw_root_stage(atlas: &mut [u8], tile: u8, stage: usize, leaf: [u8; 3], root: [u8; 3], flower: Option<[u8; 3]>) {
+    let h = [3usize, 5, 8, 10][stage];
+    for &cx in &[2usize, 6, 10, 13] {
+        let top = 15 - h + (cx % 3);
+        for y in top..16 {
+            px(atlas, tile, cx, y, if y == top { shade_rgb(leaf, 18) } else { leaf });
+        }
+        // Fern-like side leaves.
+        let mut y = top + 1;
+        while y < 14 {
+            px(atlas, tile, cx.saturating_sub(1), y, shade_rgb(leaf, -10));
+            px(atlas, tile, (cx + 1).min(15), y + 1, shade_rgb(leaf, 6));
+            y += 2;
+        }
+    }
+    if stage == 3 {
+        for &cx in &[3usize, 8, 11] {
+            px(atlas, tile, cx, 15, root);
+            px(atlas, tile, cx + 1, 15, shade_rgb(root, -24));
+            px(atlas, tile, cx, 14, shade_rgb(root, 14));
+        }
+        if let Some(f) = flower {
+            for &cx in &[2usize, 10] {
+                px(atlas, tile, cx, 15 - h, f);
+                px(atlas, tile, cx + 1, 15 - h, f);
+            }
+        }
+    }
+}
+
+fn draw_seeds_item(atlas: &mut [u8], tile: u8) {
+    let seeds = [(5, 10), (6, 9), (8, 11), (9, 10), (7, 12), (10, 12), (4, 12), (6, 11), (8, 9), (11, 11)];
+    for (i, &(x, y)) in seeds.iter().enumerate() {
+        let c = if i % 3 == 0 { [170, 205, 82] } else { [118, 158, 52] };
+        px(atlas, tile, x, y, c);
+        px(atlas, tile, x + 1, y, shade_rgb(c, -34));
+    }
+}
+
+fn draw_wheat_item(atlas: &mut [u8], tile: u8) {
+    // A tied sheaf: three golden stalks fanning out slightly, ears on top, red band.
+    for (i, &(bx, lean)) in [(5usize, -1i32), (8, 0), (11, 1)].iter().enumerate() {
+        for step in 0..10usize {
+            let y = 14 - step;
+            let x = (bx as i32 + lean * (step as i32 / 4)) as usize;
+            px(atlas, tile, x, y, if step % 3 == 0 { [170, 140, 58] } else { [150, 124, 50] });
+        }
+        let ex = (bx as i32 + lean * 2) as usize;
+        let ey = 4 + (i % 2);
+        for k in 0..4usize {
+            let c = if k % 2 == 0 { [238, 202, 88] } else { [214, 170, 60] };
+            px(atlas, tile, ex, ey + k, c);
+            if k % 2 == 1 {
+                px(atlas, tile, ex.saturating_sub(1), ey + k, [226, 184, 70]);
+            } else {
+                px(atlas, tile, (ex + 1).min(15), ey + k, [226, 184, 70]);
+            }
+        }
+        px(atlas, tile, ex, ey.saturating_sub(1), [246, 214, 104]);
+    }
+    for x in 4..13usize {
+        px(atlas, tile, x, 11, [176, 56, 42]);
+    }
+}
+
+fn draw_bread_item(atlas: &mut [u8], tile: u8) {
+    for y in 5..13usize {
+        for x in 2..14usize {
+            let dx = (x as i32 - 8).abs() as f32 / 6.0;
+            let dy = (y as i32 - 9).abs() as f32 / 4.0;
+            if dx * dx + dy * dy <= 1.0 {
+                let top = y < 8;
+                let edge = dx * dx + dy * dy > 0.7;
+                let col = if edge { [138, 84, 34] } else if top { [214, 150, 70] } else { [186, 124, 54] };
+                px(atlas, tile, x, y, col);
+            }
+        }
+    }
+    for k in 0..3usize {
+        px(atlas, tile, 5 + k * 2, 7, [150, 92, 38]);
+        px(atlas, tile, 6 + k * 2, 8, [150, 92, 38]);
+    }
+}
+
+fn draw_carrot_item(atlas: &mut [u8], tile: u8) {
+    for i in 0..10usize {
+        let x = 3 + i;
+        let y = 12 - i;
+        let w = if i < 7 { 2 } else { 1 };
+        for k in 0..w {
+            px(atlas, tile, x + k, y, if k == 0 { [244, 142, 36] } else { [214, 108, 22] });
+            px(atlas, tile, x + k, y + 1, [226, 120, 28]);
+        }
+    }
+    px(atlas, tile, 4, 11, [180, 80, 16]);
+    px(atlas, tile, 8, 7, [180, 80, 16]);
+    for &(x, y) in &[(11usize, 3usize), (12, 2), (12, 4), (13, 3), (10, 2), (13, 5)] {
+        px(atlas, tile, x, y, [78, 170, 56]);
+    }
+}
+
+fn draw_potato_item(atlas: &mut [u8], tile: u8, baked: bool) {
+    for y in 4..13usize {
+        for x in 3..14usize {
+            let dx = (x as f32 - 8.5) / 5.5;
+            let dy = (y as f32 - 8.5) / 4.2;
+            if dx * dx + dy * dy <= 1.0 {
+                let edge = dx * dx + dy * dy > 0.72;
+                let col = if baked {
+                    if edge { [112, 70, 32] } else { [158, 104, 50] }
+                } else if edge { [150, 108, 62] } else { [200, 156, 96] };
+                px(atlas, tile, x, y, col);
+            }
+        }
+    }
+    for &(x, y) in &[(6usize, 7usize), (10, 9), (8, 11), (11, 6)] {
+        px(atlas, tile, x, y, if baked { [86, 52, 24] } else { [126, 88, 48] });
+    }
+    if baked {
+        for x in 6..11usize {
+            px(atlas, tile, x, 6, [252, 226, 124]);
+        }
+        px(atlas, tile, 8, 5, [255, 244, 170]);
+    }
+}
+
+fn draw_hoe_tile(atlas: &mut [u8], tile: u8, head: [u8; 3], edge: [u8; 3]) {
+    // Diagonal handle from bottom-left to the head at the top-right.
+    for i in 0..11usize {
+        let (x, y) = (2 + i, 14 - i);
+        px(atlas, tile, x, y, [122, 82, 42]);
+        if i % 2 == 0 {
+            px(atlas, tile, x + 1, y, [96, 62, 30]);
+        }
+    }
+    // Head: flat bar with the blade dropping down on the far end.
+    for x in 8..14usize {
+        px(atlas, tile, x, 2, head);
+        px(atlas, tile, x, 3, shade_rgb(head, -16));
+    }
+    for y in 4..7usize {
+        px(atlas, tile, 13, y, edge);
+        px(atlas, tile, 12, y, shade_rgb(head, -30));
+    }
+    px(atlas, tile, 14, 2, edge);
+    px(atlas, tile, 14, 3, edge);
+}
+
+fn draw_spyglass_tile(atlas: &mut [u8], tile: u8) {
+    for i in 0..12usize {
+        let (x, y) = (2 + i, 13 - i);
+        let band = i % 4 == 0;
+        let (c1, c2): ([u8; 3], [u8; 3]) = if i >= 10 {
+            ([150, 214, 236], [96, 166, 200])
+        } else if band {
+            ([110, 64, 28], [88, 50, 22])
+        } else {
+            ([200, 128, 58], [162, 96, 40])
+        };
+        px(atlas, tile, x, y, c1);
+        px(atlas, tile, x + 1, y, c2);
+        px(atlas, tile, x, y + 1, c2);
+    }
+    // Eyepiece cap.
+    px(atlas, tile, 1, 14, [70, 40, 18]);
+    px(atlas, tile, 2, 14, [70, 40, 18]);
+    px(atlas, tile, 1, 13, [70, 40, 18]);
+}
+
+/// Paints any missing farming/furnace/spyglass tile into `atlas` (never overwrites existing
+/// art). Returns true if anything was drawn so the caller can persist the upgraded PNG.
+pub fn paint_missing_extra_tiles(atlas: &mut [u8]) -> bool {
+    let mut changed = false;
+    for tile in EXTRA_TILE_FIRST..=EXTRA_TILE_LAST {
+        if !tile_is_empty(atlas, tile) {
+            continue;
+        }
+        match tile {
+            223 => draw_lit_furnace_front(atlas, tile),
+            224 => draw_farmland_top(atlas, tile),
+            225..=228 => draw_wheat_stage(atlas, tile, (tile - 225) as usize),
+            229..=232 => draw_root_stage(atlas, tile, (tile - 229) as usize, [68, 164, 52], [240, 132, 34], None),
+            233..=236 => draw_root_stage(atlas, tile, (tile - 233) as usize, [86, 150, 62], [206, 160, 98], Some([244, 236, 246])),
+            237 => draw_seeds_item(atlas, tile),
+            238 => draw_wheat_item(atlas, tile),
+            239 => draw_bread_item(atlas, tile),
+            240 => draw_carrot_item(atlas, tile),
+            241 => draw_potato_item(atlas, tile, false),
+            242 => draw_potato_item(atlas, tile, true),
+            243 => draw_hoe_tile(atlas, tile, [170, 126, 68], [120, 84, 40]),
+            244 => draw_hoe_tile(atlas, tile, [140, 140, 146], [96, 96, 102]),
+            245 => draw_hoe_tile(atlas, tile, [224, 226, 230], [160, 162, 170]),
+            246 => draw_hoe_tile(atlas, tile, [96, 232, 240], [52, 168, 184]),
+            247 => draw_spyglass_tile(atlas, tile),
+            _ => continue,
+        }
+        changed = true;
+    }
+    changed
+}
+
 fn repair_chest_tile(atlas: &mut [u8]) {
     let ox = (111usize % TILES_PER_ROW) * TILE_SIZE;
     let oy = (111usize / TILES_PER_ROW) * TILE_SIZE;
@@ -1113,7 +1504,7 @@ fn repair_chest_tile(atlas: &mut [u8]) {
     }
 }
 
-pub fn ensure_atlas_png() -> Vec<u8> {
+fn ensure_atlas_png_base() -> Vec<u8> {
     let path = Path::new(ATLAS_PATH);
     if path.exists() {
         if let Ok((w, h, pixels)) = read_rgba_png(path) {
@@ -1125,6 +1516,9 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                 let chest_corner = ((6 * TILE_SIZE) * ATLAS_SIZE + 15 * TILE_SIZE) * 4;
                 let bed_signature = (((7 * TILE_SIZE + 11 * PIXEL_SCALE) * ATLAS_SIZE
                     + 2 * PIXEL_SCALE) * 4) + 3;
+                // Tile 126 (bed top) only exists in atlases made with the new bed art.
+                let bed_top_signature = (((7 * TILE_SIZE + 8 * PIXEL_SCALE) * ATLAS_SIZE
+                    + 14 * TILE_SIZE + 8 * PIXEL_SCALE) * 4) + 3;
                 // New helmet silhouette reaches logical row 1; the old box icon began at row 3.
                 let armor_signature = (((7 * TILE_SIZE + PIXEL_SCALE) * ATLAS_SIZE
                     + 8 * PIXEL_SCALE) * 4) + 3;
@@ -1132,6 +1526,7 @@ pub fn ensure_atlas_png() -> Vec<u8> {
                     && pixels.get(chest_corner + 3).copied().unwrap_or(0) > 0
                     && pixels.get(armor_signature).copied().unwrap_or(0) > 0
                     && pixels.get(bed_signature).copied().unwrap_or(0) > 0
+                    && pixels.get(bed_top_signature).copied().unwrap_or(0) > 0
                 {
                     return pixels;
                 }
@@ -1165,6 +1560,16 @@ pub fn ensure_atlas_png() -> Vec<u8> {
     add_fine_texture_detail(&mut pixels);
     generate_font_tiles(&mut pixels);
     let _ = write_rgba_png(path, ATLAS_SIZE as u32, ATLAS_SIZE as u32, &pixels);
+    pixels
+}
+
+/// Ensures `assets/textures/atlas.png` exists and contains every tile the game needs.
+/// Older atlases are upgraded in place: only blank tiles are painted, custom art is kept.
+pub fn ensure_atlas_png() -> Vec<u8> {
+    let mut pixels = ensure_atlas_png_base();
+    if paint_missing_extra_tiles(&mut pixels) {
+        let _ = write_rgba_png(Path::new(ATLAS_PATH), ATLAS_SIZE as u32, ATLAS_SIZE as u32, &pixels);
+    }
     pixels
 }
 

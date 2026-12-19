@@ -7,7 +7,7 @@ use miniquad::{FilterMode, MipmapFilterMode, RenderingBackend, TextureFormat, Te
 
 use crate::block::BlockId;
 use crate::noise::{Biome, SEA_LEVEL, WORLD_SEED, sample_column_climate};
-use crate::png::{read_rgba_png, write_rgba_png};
+use crate::png::read_rgba_png;
 use crate::world::World;
 
 pub const MAX_PASSIVE: usize = 12;
@@ -1662,7 +1662,7 @@ mod tests {
         for &kind in &ALL_MOBS {
             let path = Path::new("assets/textures/mobs").join(format!("{}.png", kind.slug()));
             let px = build_mob_skin_png(kind);
-            write_rgba_png(&path, SOURCE_MOB_SKIN_SIZE as u32, SOURCE_MOB_SKIN_SIZE as u32, &px).expect("write mob png");
+            crate::png::write_rgba_png(&path, SOURCE_MOB_SKIN_SIZE as u32, SOURCE_MOB_SKIN_SIZE as u32, &px).expect("write mob png");
             let (w, h, read_px) = read_rgba_png(&path).expect("read mob png");
             assert_eq!((w, h), (SOURCE_MOB_SKIN_SIZE as u32, SOURCE_MOB_SKIN_SIZE as u32));
             assert_eq!(read_px, px);
