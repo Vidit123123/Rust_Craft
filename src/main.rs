@@ -1250,7 +1250,7 @@ impl RustCraft {
                 let saved_yaw = read_f32(12);
                 let saved_pitch = read_f32(16);
                 if saved_pos.is_finite() && saved_yaw.is_finite() && saved_pitch.is_finite()
-                    && !self.player.collides_at(saved_pos, &new_world)
+                    && !self.player.collides_at(saved_pos, &self.world)
                 {
                     self.player.position = saved_pos;
                     self.player.yaw = saved_yaw;
