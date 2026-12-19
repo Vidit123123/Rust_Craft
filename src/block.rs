@@ -330,11 +330,13 @@ impl BlockId {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub fn crop_is_ripe(self) -> bool {
         self.crop_stage() == Some(3)
     }
 
     /// The same crop one growth stage later (None when ripe or not a crop).
+    #[allow(dead_code)]
     pub fn crop_next(self) -> Option<BlockId> {
         match self.crop_stage() {
             Some(s) if s < 3 => Some(Self::from_u8(self as u8 + 1)),
@@ -343,6 +345,7 @@ impl BlockId {
     }
 
     /// The crop block planted by using this item on farmland.
+    #[allow(dead_code)]
     pub fn planted_crop(self) -> Option<BlockId> {
         match self {
             Self::WheatSeeds => Some(Self::WheatCrop0),
@@ -353,22 +356,26 @@ impl BlockId {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub fn is_hoe(self) -> bool {
         matches!(self, Self::WoodHoe | Self::StoneHoe | Self::IronHoe | Self::DiamondHoe)
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub fn is_climbable(self) -> bool {
         self == Self::Ladder
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub fn is_furnace(self) -> bool {
         matches!(self, Self::Furnace | Self::LitFurnace)
     }
 
     /// Blocks a hoe can turn into farmland.
     #[inline]
+    #[allow(dead_code)]
     pub fn is_tillable(self) -> bool {
         matches!(self, Self::Grass | Self::Dirt | Self::Podzol)
     }
@@ -619,6 +626,7 @@ impl BlockId {
 
     /// Everything collected when this block is broken. Crops give extra yield when ripe;
     /// every other block gives its single `drops()` item. `roll` is any random u32.
+    #[allow(dead_code)]
     pub fn harvest(self, roll: u32) -> Vec<(BlockId, u16)> {
         let ripe = self.crop_is_ripe();
         match self {
