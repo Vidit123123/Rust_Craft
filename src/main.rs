@@ -448,6 +448,7 @@ struct RustCraft {
     impact_flash: f32,
     regen_timer: f32,
     attack_cd: f32,
+    tool_durability: HashMap<(usize, block::BlockId), u16>,
     spawn_pos: Vec3,
     craft_table: bool, // crafting screen opened from a placed Crafting Table
     craft_grid: [Option<Stack>; 9],
@@ -804,6 +805,7 @@ impl RustCraft {
             impact_flash: 0.0,
             regen_timer: 0.0,
             attack_cd: 0.0,
+            tool_durability: HashMap::new(),
             spawn_pos: vec3(8.5, spawn_y, 8.5),
             craft_table: false,
             craft_grid: [None; 9],
@@ -1149,6 +1151,26 @@ impl RustCraft {
             if self.world.break_block(bx, by, bz) {
                 if let Some(drop) = block.drops() {
                     self.inventory.add(drop, 1);
+                }
+                if let Some(tool) = self.inventory.block_in(self.selected_slot) {
+                    let max_durability = match tool {
+                        block::BlockId::WoodPickaxe => 60,
+                        block::BlockId::StonePickaxe => 132,
+                        block::BlockId::IronPickaxe => 251,
+                        block::BlockId::DiamondPickaxe => 1562,
+                        _ => 0,
+                    };
+                    if max_durability > 0 {
+                        let remaining = self.tool_durability.entry((self.selected_slot, tool)).or_insert(max_durability);
+                        *remaining = remaining.saturating_sub(1);
+                        if *remaining == 0 {
+                            self.inventory.take_one(self.selected_slot);
+                            self.tool_durability.remove(&(self.selected_slot, tool));
+                            self.status_toast = Some((format!("Your {} broke!", tool.name()), 2.0));
+                        } else if *remaining % 20 == 0 {
+                            self.status_toast = Some((format!("{} durability: {}/{}", tool.name(), *remaining, max_durability), 1.5));
+                        }
+                    }
                 }
                 self.remesh_after_edit(bx, by, bz);
             }
@@ -1818,11 +1840,16 @@ impl EventHandler for RustCraft {
         if let Some(hit) = &ray_hit {
             self.ctx.apply_pipeline(&self.line_pipeline);
             self.ctx.apply_bindings(&self.selection_bindings);
+            let (shape_offset, shape_scale) = match hit.hit_block {
+                block::BlockId::OakSlab => (vec3(0.0, 0.0, 0.0), vec3(1.0, 0.5, 1.0)),
+                block::BlockId::Bed => (vec3(0.0, 0.0, 0.0), vec3(1.0, 0.5625, 1.0)),
+                _ => (Vec3::ZERO, Vec3::ONE),
+            };
             let model = Mat4::from_translation(vec3(
                 hit.block.0 as f32,
                 hit.block.1 as f32,
                 hit.block.2 as f32,
-            ));
+            ) + shape_offset) * Mat4::from_scale(shape_scale);
             self.ctx.apply_uniforms(UniformsSource::table(&LineUniforms {
                 mvp: vp * model,
                 line_color: [0.08 + 0.8 * mine_frac, 0.08, 0.10, 1.0],
