@@ -1184,6 +1184,18 @@ impl RustCraft {
         let hunger_path = self.active_world_dir.join("hunger.bin");
         if let Some(parent) = hunger_path.parent() { let _ = std::fs::create_dir_all(parent); }
         let _ = std::fs::write(&hunger_path, self.hunger.to_le_bytes());
+
+        // Persist the player's feet position and view direction for the next session.
+        let player_path = self.active_world_dir.join("player.bin");
+        let mut player_data = Vec::with_capacity(20);
+        for value in [
+            self.player.position.x, self.player.position.y, self.player.position.z,
+            self.player.yaw, self.player.pitch,
+        ] {
+            player_data.extend_from_slice(&value.to_le_bytes());
+        }
+        let _ = std::fs::write(player_path, player_data);
+
         self.world.save_all_modified()
     }
 
@@ -1228,7 +1240,23 @@ impl RustCraft {
 
         self.world = new_world;
         self.player = Player::new(vec3(spawn_x, spawn_y, spawn_z));
-        self.spawn_pos = vec3(spawn_x, spawn_y, spawn_z);
+        // Restore the saved position and camera direction when the save is valid and safe.
+        if let Ok(data) = std::fs::read(save_dir.join("player.bin")) {
+            if data.len() == 20 {
+                let read_f32 = |offset: usize| f32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
+                let saved_pos = vec3(read_f32(0), read_f32(4), read_f32(8));
+                let saved_yaw = read_f32(12);
+                let saved_pitch = read_f32(16);
+                if saved_pos.is_finite() && saved_yaw.is_finite() && saved_pitch.is_finite()
+                    && !self.player.collides_at(saved_pos, &new_world)
+                {
+                    self.player.position = saved_pos;
+                    self.player.yaw = saved_yaw;
+                    self.player.pitch = saved_pitch.clamp(-1.54, 1.54);
+                }
+            }
+        }
+        self.spawn_pos = self.player.position;
         self.inventory = Inventory::load(&save_dir.join("inventory.bin")).unwrap_or_default();
         self.chest_inventory = Inventory::default();
         self.open_chest = None;
