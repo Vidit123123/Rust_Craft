@@ -56,6 +56,7 @@ pub fn fuel_seconds(item: BlockId) -> Option<f32> {
 }
 
 /// Number of items one unit of fuel can smelt, for UI hints ("Coal smelts 10 items").
+#[allow(dead_code)]
 pub fn items_per_fuel(item: BlockId) -> Option<f32> {
     fuel_seconds(item).map(|s| s / SMELT_SECONDS)
 }
@@ -209,6 +210,7 @@ impl FurnaceState {
 
     /// Shift-click from the furnace into the player's inventory. Returns items that did not fit
     /// back into the slot (they stay in the furnace).
+    #[allow(dead_code)]
     pub fn quick_take(&mut self, slot: FurnaceSlot, inv: &mut Inventory) {
         let before = self.slot(slot).map(|s| s.0);
         let target = self.slot_mut(slot);
@@ -223,6 +225,7 @@ impl FurnaceState {
 
     /// Shift-click from the inventory into the furnace: smeltable items go to the input,
     /// fuel goes to the fuel slot. Returns the amount that did not fit.
+    #[allow(dead_code)]
     pub fn quick_insert(&mut self, item: BlockId, mut count: u16) -> u16 {
         let slot = if Self::accepts(FurnaceSlot::Input, item) && !Self::accepts(FurnaceSlot::Fuel, item) {
             FurnaceSlot::Input
@@ -260,6 +263,7 @@ impl FurnaceState {
     }
 
     /// Everything stored in the furnace (used when the block is broken).
+    #[allow(dead_code)]
     pub fn contents(&self) -> Vec<Stack> {
         [self.input, self.fuel, self.output].into_iter().flatten().collect()
     }
@@ -435,6 +439,7 @@ impl Furnaces {
     }
 
     /// Removes a broken furnace and returns what was inside it.
+    #[allow(dead_code)]
     pub fn remove(&mut self, dir: &Path, p: FurnacePos) -> Vec<Stack> {
         let _ = fs::remove_file(Self::file_path(dir, p));
         match self.map.remove(&p) {
