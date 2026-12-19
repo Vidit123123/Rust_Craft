@@ -858,11 +858,51 @@ impl World {
         while dist <= REACH_DISTANCE {
             let block = self.get_block(bx, by, bz);
             if block.is_targetable() {
-                return Some(RaycastHit {
-                    block: (bx, by, bz),
-                    adjacent: (bx + normal.0, by + normal.1, bz + normal.2),
-                    hit_block: block,
-                });
+                let cell_exit = t_max_x.min(t_max_y).min(t_max_z).min(REACH_DISTANCE);
+                let (min_y, max_y) = match block {
+                    BlockId::OakSlab => (by as f32, by as f32 + 0.5),
+                    _ => (by as f32, by as f32 + 1.0),
+                };
+
+                // Intersect the ray with the block's actual vertical bounds,
+                // restricted to this DDA cell so empty space above slabs is ignored.
+                let mut enter = dist;
+                let mut leave = cell_exit;
+                let mut hit_normal = normal;
+                let bounds = [
+                    (origin.x, dir.x, bx as f32, bx as f32 + 1.0, 0),
+                    (origin.y, dir.y, min_y, max_y, 1),
+                    (origin.z, dir.z, bz as f32, bz as f32 + 1.0, 2),
+                ];
+                let mut valid = true;
+                for (o, d, lo, hi, axis) in bounds {
+                    if d.abs() < 1e-6 {
+                        if o < lo || o > hi { valid = false; break; }
+                        continue;
+                    }
+                    let mut a = (lo - o) / d;
+                    let mut b = (hi - o) / d;
+                    let entering_sign = if d > 0.0 { -1 } else { 1 };
+                    if a > b { std::mem::swap(&mut a, &mut b); }
+                    if a > enter {
+                        enter = a;
+                        hit_normal = match axis {
+                            0 => (entering_sign, 0, 0),
+                            1 => (0, entering_sign, 0),
+                            _ => (0, 0, entering_sign),
+                        };
+                    }
+                    leave = leave.min(b);
+                    if enter > leave { valid = false; break; }
+                }
+
+                if valid && leave >= dist && enter <= cell_exit {
+                    return Some(RaycastHit {
+                        block: (bx, by, bz),
+                        adjacent: (bx + hit_normal.0, by + hit_normal.1, bz + hit_normal.2),
+                        hit_block: block,
+                    });
+                }
             }
 
             if t_max_x < t_max_y && t_max_x < t_max_z {
