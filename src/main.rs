@@ -1186,6 +1186,8 @@ impl RustCraft {
         let hunger_path = self.active_world_dir.join("hunger.bin");
         if let Some(parent) = hunger_path.parent() { let _ = std::fs::create_dir_all(parent); }
         let _ = std::fs::write(&hunger_path, self.hunger.to_le_bytes());
+        let health_path = self.active_world_dir.join("health.bin");
+        let _ = std::fs::write(&health_path, self.health.clamp(0.0, 20.0).to_le_bytes());
 
         // Persist the player's feet position and view direction for the next session.
         let player_path = self.active_world_dir.join("player.bin");
@@ -1264,7 +1266,10 @@ impl RustCraft {
         self.open_chest = None;
         self.hunger = load_hunger(&save_dir.join("hunger.bin"));
         self.hunger_distance = 0.0;
-        self.health = 20.0;
+        self.health = std::fs::read(save_dir.join("health.bin")).ok()
+            .filter(|data| data.len() == 4)
+            .map(|data| f32::from_le_bytes(data[..4].try_into().unwrap()).clamp(0.0, 20.0))
+            .unwrap_or(20.0);
         self.hurt_flash = 0.0;
         self.quake = 0.0;
         self.impact_flash = 0.0;
