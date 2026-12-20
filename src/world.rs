@@ -6,7 +6,7 @@ use std::thread;
 use glam::Vec3;
 
 use crate::block::{BlockId, ChunkVertex, Face};
-use crate::noise::{Biome, SEA_LEVEL, WORLD_SEED, hash2i, noise3, sample_column_climate};
+use crate::noise::{Biome, SEA_LEVEL, WORLD_SEED, hash2i, is_cave_block, ravine_cut_depth, sample_column_climate};
 use crate::storage::{CHUNK_HEIGHT, CHUNK_VOXELS, CHUNK_WIDTH, WorldStorage};
 
 pub const CHUNK_SIZE: i32 = 16;
@@ -313,17 +313,23 @@ pub fn generate_chunk_column(cx: i32, cz: i32) -> ChunkColumn {
                     continue;
                 }
 
-                // 3D cave carving underground (avoid breaching ocean floor directly).
-                if y >= 3 && y < surf_y - 2 && !(surf_y <= SEA_LEVEL && y >= surf_y - 4) {
-                    let cave = noise3(
-                        wx as f32 * 0.055,
-                        y as f32 * 0.075,
-                        wz as f32 * 0.055,
-                        WORLD_SEED + 401,
-                    );
-                    if cave > 0.44 {
-                        continue;
+                // Ravines cut down from the surface; low sections naturally fill with water.
+                let ravine_depth = ravine_cut_depth(wx, wz, WORLD_SEED);
+                let in_ravine = ravine_depth.is_some_and(|depth| y >= surf_y - depth);
+                if in_ravine {
+                    if y <= SEA_LEVEL {
+                        col.set_block(lx, y as usize, lz, BlockId::Water);
                     }
+                    continue;
+                }
+
+                // Winding caves and chambers stay underground and avoid the ocean floor.
+                if y >= 3
+                    && y < surf_y - 2
+                    && !(surf_y <= SEA_LEVEL && y >= surf_y - 4)
+                    && is_cave_block(wx, y, wz, WORLD_SEED)
+                {
+                    continue;
                 }
 
                 let block = if y == surf_y {
