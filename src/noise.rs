@@ -111,6 +111,41 @@ pub fn fbm2(x: f32, z: f32, seed: u32, octaves: u32) -> f32 {
     sum / norm
 }
 
+/// Returns true for the connected, winding underground cave network.
+pub fn is_cave_block(wx: i32, y: i32, wz: i32, seed: u32) -> bool {
+    let x = wx as f32;
+    let fy = y as f32;
+    let z = wz as f32;
+
+    let broad = noise3(x * 0.034, fy * 0.048, z * 0.034, seed.wrapping_add(401));
+    let detail = noise3(x * 0.078, fy * 0.092, z * 0.078, seed.wrapping_add(409));
+    let winding = noise3(x * 0.019, fy * 0.030, z * 0.019, seed.wrapping_add(419));
+
+    // The broad field makes tunnels; the smaller fields bend them and open chambers.
+    broad + detail * 0.28 + winding * 0.18 > 0.43
+}
+
+/// Surface depth of a ravine at this world coordinate, or None outside a ravine.
+pub fn ravine_cut_depth(wx: i32, wz: i32, seed: u32) -> Option<i32> {
+    // Keep the starting area intact while allowing ravines farther into the world.
+    if wx * wx + wz * wz < 80 * 80 {
+        return None;
+    }
+
+    // A narrow contour band creates long, winding fissures rather than round pits.
+    let band = noise2(wx as f32 * 0.0065, wz as f32 * 0.0065, seed.wrapping_add(431)).abs();
+    let half_width = 0.045;
+    if band >= half_width {
+        return None;
+    }
+
+    let edge = 1.0 - band / half_width;
+    let variation = noise2(wx as f32 * 0.018, wz as f32 * 0.018, seed.wrapping_add(443));
+    let max_depth = (17.0 + variation * 7.0).clamp(10.0, 24.0);
+    let depth = (max_depth * edge).round() as i32;
+    (depth >= 3).then_some(depth)
+}
+
 pub fn sample_column_climate(wx: i32, wz: i32, seed: u32) -> (i32, Biome) {
     let fx = wx as f32;
     let fz = wz as f32;
