@@ -1712,7 +1712,6 @@ impl EventHandler for RustCraft {
         let dt = raw_dt.clamp(0.0005, 0.05);
 
         self.elapsed_time += dt;
-        self.seasons.tick(dt);
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
         self.quake = (self.quake - dt * 0.9).max(0.0);
         self.impact_flash = (self.impact_flash - dt * 1.6).max(0.0);
@@ -1731,6 +1730,8 @@ impl EventHandler for RustCraft {
         }
 
         if self.menu_screen != MenuScreen::InGame { return; }
+
+        self.seasons.tick(dt);
 
         // Adaptive view distance: if the frame time stays high, shrink the view a little so
         // the game stays smooth on weak GPUs/CPUs. (Never raises it again by itself.)
