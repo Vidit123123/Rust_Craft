@@ -2199,9 +2199,12 @@ impl EventHandler for RustCraft {
                     self.render_distance
                 ),
                 format!(
-                    "Time: {} ({:.0}%)  [Ctrl] Sprint  [Shift] Sneak  [F5] Save",
+                    "Time: {} ({:.0}%) | {} Day {} | {}",
                     self.time_label(),
-                    self.time_of_day * 100.0
+                    self.time_of_day * 100.0,
+                    self.seasons.season().label(),
+                    self.seasons.season_day(),
+                    self.seasons.weather().label()
                 ),
             ];
             let box_h = lines.len() as f32 * 18.0 + 12.0;
