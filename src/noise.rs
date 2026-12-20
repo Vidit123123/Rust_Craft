@@ -128,7 +128,8 @@ pub fn is_cave_block(wx: i32, y: i32, wz: i32, seed: u32) -> bool {
 /// Surface depth of a ravine at this world coordinate, or None outside a ravine.
 pub fn ravine_cut_depth(wx: i32, wz: i32, seed: u32) -> Option<i32> {
     // Keep the starting area intact while allowing ravines farther into the world.
-    if wx * wx + wz * wz < 80 * 80 {
+    let distance_sq = i64::from(wx) * i64::from(wx) + i64::from(wz) * i64::from(wz);
+    if distance_sq < 80_i64 * 80_i64 {
         return None;
     }
 
@@ -181,4 +182,45 @@ pub fn sample_column_climate(wx: i32, wz: i32, seed: u32) -> (i32, Biome) {
     };
 
     (h, biome)
+}
+
+
+#[cfg(test)]
+mod cave_ravine_tests {
+    use super::{is_cave_block, ravine_cut_depth};
+
+    #[test]
+    fn cave_carving_is_deterministic() {
+        for &(x, y, z) in &[(120, 18, -90), (241, 32, 177), (-330, 11, 410)] {
+            assert_eq!(
+                is_cave_block(x, y, z, 2026_1214),
+                is_cave_block(x, y, z, 2026_1214)
+            );
+        }
+    }
+
+    #[test]
+    fn ravines_are_deterministic_and_have_bounded_depth() {
+        let mut found_ravine = false;
+        for x in (-600..=600).step_by(7) {
+            for z in (-600..=600).step_by(7) {
+                let depth = ravine_cut_depth(x, z, 2026_1214);
+                assert_eq!(depth, ravine_cut_depth(x, z, 2026_1214));
+                if let Some(depth) = depth {
+                    found_ravine = true;
+                    assert!((3..=24).contains(&depth));
+                }
+            }
+        }
+        assert!(found_ravine, "the sampled world area should contain ravines");
+    }
+
+    #[test]
+    fn ravines_do_not_cut_the_spawn_area() {
+        for x in -79..=79 {
+            for z in -79..=79 {
+                assert_eq!(ravine_cut_depth(x, z, 2026_1214), None);
+            }
+        }
+    }
 }
