@@ -345,7 +345,7 @@ fn ravine_carves(wx: i32, y: i32, wz: i32, surface_y: i32) -> bool {
             let floor_y = (surface_y - depth).max(5);
             let edge = ((across - bend).abs() / width).clamp(0.0, 1.0);
             let ravine_floor = floor_y + (edge * 4.0) as i32;
-            if y >= ravine_floor && y < surface_y - 1 {
+            if y >= ravine_floor && y <= surface_y {
                 return true;
             }
         }
