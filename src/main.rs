@@ -1353,6 +1353,13 @@ impl RustCraft {
         let hunger_path = self.active_world_dir.join("hunger.bin");
         if let Some(parent) = hunger_path.parent() { let _ = std::fs::create_dir_all(parent); }
         let _ = std::fs::write(&hunger_path, self.hunger.to_le_bytes());
+
+        // Persist the player's location and view direction independently of the world spawn.
+        let p = self.player.position;
+        let player_state = format!("{:.6} {:.6} {:.6} {:.6} {:.6}\n",
+            p.x, p.y, p.z, self.player.yaw, self.player.pitch);
+        let _ = std::fs::write(self.active_world_dir.join("player.txt"), player_state);
+
         self.world.save_all_modified()
     }
 
@@ -1397,6 +1404,22 @@ impl RustCraft {
 
         self.world = new_world;
         self.player = Player::new(vec3(spawn_x, spawn_y, spawn_z));
+        // Older worlds have no player.txt and continue to start at their generated spawn.
+        if let Ok(saved) = std::fs::read_to_string(save_dir.join("player.txt")) {
+            let values: Vec<f32> = saved.split_whitespace()
+                .filter_map(|v| v.parse::<f32>().ok())
+                .collect();
+            if values.len() == 5 && values.iter().all(|v| v.is_finite())
+                && values[1] > -64.0 && values[1] < 256.0
+                && values[0].abs() < 30_000_000.0 && values[2].abs() < 30_000_000.0
+            {
+                self.player.position = vec3(values[0], values[1], values[2]);
+                self.player.yaw = values[3];
+                self.player.pitch = values[4].clamp(-1.54, 1.54);
+                self.player.velocity = Vec3::ZERO;
+                self.player.fall_peak = values[1];
+            }
+        }
         self.spawn_pos = vec3(spawn_x, spawn_y, spawn_z);
         self.inventory = Inventory::load(&save_dir.join("inventory.bin")).unwrap_or_default();
         self.chest_inventory = Inventory::default();
