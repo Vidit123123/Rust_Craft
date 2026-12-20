@@ -286,6 +286,73 @@ impl ChunkColumn {
     }
 }
 
+// Cave and ravine carving is evaluated in world coordinates so neighbouring
+// chunks produce exactly matching tunnel walls at their shared borders.
+#[inline]
+fn cave_carves(wx: i32, y: i32, wz: i32) -> bool {
+    if y < 4 {
+        return false;
+    }
+
+    let x = wx as f32;
+    let fy = y as f32;
+    let z = wz as f32;
+
+    // Narrow, winding tunnels joined by occasional wider chambers.
+    let tunnels = noise3(x * 0.032, fy * 0.045, z * 0.032, WORLD_SEED + 0x401)
+        + 0.42 * noise3(x * 0.067, fy * 0.075, z * 0.067, WORLD_SEED + 0x417);
+    let chambers = noise3(x * 0.018, fy * 0.025, z * 0.018, WORLD_SEED + 0x42B);
+    tunnels > 0.48 || (tunnels > 0.28 && chambers > 0.38)
+}
+
+#[inline]
+fn ravine_carves(wx: i32, y: i32, wz: i32, surface_y: i32) -> bool {
+    // A sparse grid gives each ravine a stable anchor, direction, length and width.
+    const CELL: i32 = 176;
+    let cell_x = wx.div_euclid(CELL);
+    let cell_z = wz.div_euclid(CELL);
+
+    for cz in (cell_z - 1)..=(cell_z + 1) {
+        for cx in (cell_x - 1)..=(cell_x + 1) {
+            let h = hash2i(cx, cz, WORLD_SEED + 0x51A7);
+            if h % 5 != 0 {
+                continue;
+            }
+
+            let anchor_x = cx * CELL + 24 + (h % 128) as i32;
+            let anchor_z = cz * CELL + 24 + ((h >> 8) % 128) as i32;
+            let angle = ((h >> 16) as f32 / 65535.0) * std::f32::consts::TAU;
+            let (dx, dz) = (angle.cos(), angle.sin());
+            let (px, pz) = ((wx - anchor_x) as f32, (wz - anchor_z) as f32);
+            let along = px * dx + pz * dz;
+            let across = -px * dz + pz * dx;
+            let length = 54.0 + ((h >> 4) % 70) as f32;
+            if along.abs() > length {
+                continue;
+            }
+
+            // Gentle bends and rough edges keep ravines from looking ruler-straight.
+            let bend = noise2(along * 0.018 + cx as f32, cz as f32 + along * 0.011,
+                              WORLD_SEED + 0x52B9) * 5.0;
+            let width = 2.5 + ((h >> 12) % 5) as f32 + noise2(
+                wx as f32 * 0.045, wz as f32 * 0.045, WORLD_SEED + 0x531D
+            ) * 1.4;
+            if (across - bend).abs() > width {
+                continue;
+            }
+
+            let depth = 15 + ((h >> 20) % 19) as i32;
+            let floor_y = (surface_y - depth).max(5);
+            let edge = ((across - bend).abs() / width).clamp(0.0, 1.0);
+            let ravine_floor = floor_y + (edge * 4.0) as i32;
+            if y >= ravine_floor && y < surface_y - 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn generate_chunk_column(cx: i32, cz: i32) -> ChunkColumn {
     let mut col = ChunkColumn::empty(cx, cz);
 
@@ -313,15 +380,10 @@ pub fn generate_chunk_column(cx: i32, cz: i32) -> ChunkColumn {
                     continue;
                 }
 
-                // 3D cave carving underground (avoid breaching ocean floor directly).
-                if y >= 3 && y < surf_y - 2 && !(surf_y <= SEA_LEVEL && y >= surf_y - 4) {
-                    let cave = noise3(
-                        wx as f32 * 0.055,
-                        y as f32 * 0.075,
-                        wz as f32 * 0.055,
-                        WORLD_SEED + 401,
-                    );
-                    if cave > 0.44 {
+                // Keep a protective roof over ocean floors; elsewhere carve caves
+                // and long ravines using world-space deterministic fields.
+                if y < surf_y - 1 && !(surf_y <= SEA_LEVEL && y >= surf_y - 4) {
+                    if cave_carves(wx, y, wz) || ravine_carves(wx, y, wz, surf_y) {
                         continue;
                     }
                 }
