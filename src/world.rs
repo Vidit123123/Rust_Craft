@@ -380,10 +380,12 @@ pub fn generate_chunk_column(cx: i32, cz: i32) -> ChunkColumn {
                     continue;
                 }
 
-                // Keep a protective roof over ocean floors; elsewhere carve caves
-                // and long ravines using world-space deterministic fields.
-                if y < surf_y - 1 && !(surf_y <= SEA_LEVEL && y >= surf_y - 4) {
-                    if cave_carves(wx, y, wz) || ravine_carves(wx, y, wz, surf_y) {
+                // Keep a protective roof over ocean floors. Caves stay underground,
+                // while ravines break through the surface and expose their walls.
+                if !(surf_y <= SEA_LEVEL && y >= surf_y - 4) {
+                    if (y < surf_y - 1 && cave_carves(wx, y, wz))
+                        || ravine_carves(wx, y, wz, surf_y)
+                    {
                         continue;
                     }
                 }
