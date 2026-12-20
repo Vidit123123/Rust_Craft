@@ -2406,7 +2406,7 @@ impl EventHandler for RustCraft {
                     }
                     return;
                 }
-                KeyCode::F => {
+                KeyCode::F if self.creative => {
                     self.player.flying = !self.player.flying;
                     self.player.velocity.y = 0.0;
                     self.player.fall_peak = self.player.position.y;
@@ -2416,6 +2416,7 @@ impl EventHandler for RustCraft {
                     ));
                     return;
                 }
+                KeyCode::F => return,
                 KeyCode::F3 => {
                     self.show_debug = !self.show_debug;
                     return;
