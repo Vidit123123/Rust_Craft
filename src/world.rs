@@ -529,7 +529,7 @@ pub struct WorkerResponse {
 }
 
 pub struct World {
-    pub chunks: HashMap<(i32, i32), ChunkColumn>,
+    pub chunks: crate::fasthash::FastMap<(i32, i32), ChunkColumn>,
     pub storage: WorldStorage,
     pending_gen: HashSet<(i32, i32)>,
     req_tx: Sender<WorkerRequest>,
@@ -570,7 +570,7 @@ impl World {
             .expect("failed to spawn worldgen worker");
 
         let mut world = Self {
-            chunks: HashMap::new(),
+            chunks: Default::default(),
             storage: WorldStorage::new(save_dir),
             pending_gen: HashSet::new(),
             req_tx,
@@ -779,6 +779,34 @@ impl World {
         true
     }
 
+    /// Like `set_block`, but skips relighting and only dirties the touched subchunk (plus border
+    /// neighbours). The caller must guarantee the old and new block have the same light emission
+    /// and attenuation (crop growth, tilling, planting, harvesting).
+    pub fn set_block_same_light(&mut self, wx: i32, wy: i32, wz: i32, block: BlockId) -> bool {
+        if !(0..CHUNK_HEIGHT as i32).contains(&wy) {
+            return false;
+        }
+        let cx = wx.div_euclid(CHUNK_SIZE);
+        let cz = wz.div_euclid(CHUNK_SIZE);
+        let lx = wx.rem_euclid(CHUNK_SIZE) as usize;
+        let lz = wz.rem_euclid(CHUNK_SIZE) as usize;
+        let Some(col) = self.chunks.get_mut(&(cx, cz)) else { return false };
+        if col.get_block(lx, wy as usize, lz) == block {
+            return false;
+        }
+        col.set_block(lx, wy as usize, lz, block);
+        col.modified = true;
+        let sy = (wy as usize) >> 4;
+        let mut touch = |dx: i32, dz: i32| {
+            if let Some(n) = self.chunks.get_mut(&(cx + dx, cz + dz)) {
+                n.dirty_mask |= 1 << sy;
+            }
+        };
+        if lx == 0 { touch(-1, 0); } else if lx == 15 { touch(1, 0); }
+        if lz == 0 { touch(0, -1); } else if lz == 15 { touch(0, 1); }
+        true
+    }
+
     /// Start a bulk edit (e.g. a meteor crater). Pair with `end_batch`.
     pub fn begin_batch(&mut self) {
         if self.batch.is_none() {
@@ -858,48 +886,22 @@ impl World {
         while dist <= REACH_DISTANCE {
             let block = self.get_block(bx, by, bz);
             if block.is_targetable() {
-                let cell_exit = t_max_x.min(t_max_y).min(t_max_z).min(REACH_DISTANCE);
-                let (min_y, max_y) = match block {
-                    BlockId::OakSlab => (by as f32, by as f32 + 0.5),
-                    _ => (by as f32, by as f32 + 1.0),
-                };
-
-                // Intersect the ray with the block's actual vertical bounds,
-                // restricted to this DDA cell so empty space above slabs is ignored.
-                let mut enter = dist;
-                let mut leave = cell_exit;
-                let mut hit_normal = normal;
-                let bounds = [
-                    (origin.x, dir.x, bx as f32, bx as f32 + 1.0, 0),
-                    (origin.y, dir.y, min_y, max_y, 1),
-                    (origin.z, dir.z, bz as f32, bz as f32 + 1.0, 2),
-                ];
-                let mut valid = true;
-                for (o, d, lo, hi, axis) in bounds {
-                    if d.abs() < 1e-6 {
-                        if o < lo || o > hi { valid = false; break; }
-                        continue;
+                if block.is_slab() {
+                    // Only the lower half is solid: test the ray against that box and keep
+                    // marching (look through the empty upper half) when it misses.
+                    if let Some((t, n)) = ray_vs_box(origin, dir, bx, by, bz, block.box_height()) {
+                        if t <= REACH_DISTANCE {
+                            return Some(RaycastHit {
+                                block: (bx, by, bz),
+                                adjacent: (bx + n.0, by + n.1, bz + n.2),
+                                hit_block: block,
+                            });
+                        }
                     }
-                    let mut a = (lo - o) / d;
-                    let mut b = (hi - o) / d;
-                    let entering_sign = if d > 0.0 { -1 } else { 1 };
-                    if a > b { std::mem::swap(&mut a, &mut b); }
-                    if a > enter {
-                        enter = a;
-                        hit_normal = match axis {
-                            0 => (entering_sign, 0, 0),
-                            1 => (0, entering_sign, 0),
-                            _ => (0, 0, entering_sign),
-                        };
-                    }
-                    leave = leave.min(b);
-                    if enter > leave { valid = false; break; }
-                }
-
-                if valid && leave >= dist && enter <= cell_exit {
+                } else {
                     return Some(RaycastHit {
                         block: (bx, by, bz),
-                        adjacent: (bx + hit_normal.0, by + hit_normal.1, bz + hit_normal.2),
+                        adjacent: (bx + normal.0, by + normal.1, bz + normal.2),
                         hit_block: block,
                     });
                 }
@@ -986,6 +988,7 @@ impl World {
                         | BlockId::AcaciaLeaves
                         | BlockId::Glass
                         | BlockId::GlassPane
+                        | BlockId::OakSlab
                 )
             {
                 return false;
@@ -1032,6 +1035,7 @@ impl World {
             blk: u8,
             translucent: bool,
             water_dip: bool,
+            slab: bool,
         }
 
         let faces = [
@@ -1070,7 +1074,9 @@ impl World {
                         let wz = base_wz + lz;
                         let neighbor = self.get_block(wx + nx, wy + ny, wz + nz);
 
-                        if !self.should_emit_face(block, neighbor) {
+                        // A slab's top face is visible even under a solid block (half-block gap).
+                        let slab_top = block.is_slab() && face == Face::Top;
+                        if !slab_top && !self.should_emit_face(block, neighbor) {
                             continue;
                         }
 
@@ -1091,6 +1097,7 @@ impl World {
                             blk,
                             translucent: block.is_translucent(),
                             water_dip,
+                            slab: block.is_slab(),
                         });
                     }
                 }
@@ -1110,7 +1117,8 @@ impl World {
                         }
 
                         let mut h = 1usize;
-                        'grow_h: while v + h < 16 {
+                        // Slabs never merge vertically: each one is only half a block tall.
+                        'grow_h: while !cell.slab && v + h < 16 {
                             for du in 0..w {
                                 if mask[(v + h) * 16 + u + du] != Some(cell) {
                                     break 'grow_h;
@@ -1209,23 +1217,24 @@ impl World {
                             let ao2 = (cell.ao_packed >> 4) & 0x03;
                             let ao3 = (cell.ao_packed >> 6) & 0x03;
 
+                            let slab_flag = cell.slab && face != Face::Bottom;
                             let base = verts.len() as u16;
                             verts.push(ChunkVertex::new(
                                 p0[0], p0[1], p0[2], face, ao0, cell.water_dip, uv0[0], uv0[1],
                                 cell.tile, cell.sky, cell.blk,
-                            ));
+                            ).with_slab_if(slab_flag));
                             verts.push(ChunkVertex::new(
                                 p1[0], p1[1], p1[2], face, ao1, cell.water_dip, uv1[0], uv1[1],
                                 cell.tile, cell.sky, cell.blk,
-                            ));
+                            ).with_slab_if(slab_flag));
                             verts.push(ChunkVertex::new(
                                 p2[0], p2[1], p2[2], face, ao2, cell.water_dip, uv2[0], uv2[1],
                                 cell.tile, cell.sky, cell.blk,
-                            ));
+                            ).with_slab_if(slab_flag));
                             verts.push(ChunkVertex::new(
                                 p3[0], p3[1], p3[2], face, ao3, cell.water_dip, uv3[0], uv3[1],
                                 cell.tile, cell.sky, cell.blk,
-                            ));
+                            ).with_slab_if(slab_flag));
 
                             if ao0 + ao2 > ao1 + ao3 {
                                 inds.extend_from_slice(&[
@@ -1263,9 +1272,85 @@ impl World {
     }
 }
 
+/// Ray vs. the box occupying the bottom `height` of cell (bx,by,bz). Returns the entry distance
+/// and the outward normal of the face that was hit.
+fn ray_vs_box(o: Vec3, d: Vec3, bx: i32, by: i32, bz: i32, height: f32) -> Option<(f32, (i32, i32, i32))> {
+    let min = [bx as f32, by as f32, bz as f32];
+    let max = [bx as f32 + 1.0, by as f32 + height, bz as f32 + 1.0];
+    let (o, d) = ([o.x, o.y, o.z], [d.x, d.y, d.z]);
+    let (mut tmin, mut tmax) = (f32::NEG_INFINITY, f32::INFINITY);
+    let mut normal = (0, 1, 0);
+    for axis in 0..3 {
+        if d[axis].abs() < 1e-8 {
+            if o[axis] < min[axis] || o[axis] > max[axis] {
+                return None;
+            }
+            continue;
+        }
+        let (mut t1, mut t2) = ((min[axis] - o[axis]) / d[axis], (max[axis] - o[axis]) / d[axis]);
+        let mut sign = -1; // entering through the min face => normal points to -axis
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+            sign = 1;
+        }
+        if t1 > tmin {
+            tmin = t1;
+            normal = match axis {
+                0 => (sign, 0, 0),
+                1 => (0, sign, 0),
+                _ => (0, 0, sign),
+            };
+        }
+        tmax = tmax.min(t2);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if tmax < 0.0 {
+        return None;
+    }
+    Some((tmin.max(0.0), normal))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_looks_through_empty_upper_half_of_slab() {
+        let mut world = World::new(std::env::temp_dir().join("rustcraft_test_slab"));
+        world.chunks.clear();
+        let mut col = ChunkColumn::empty(0, 0);
+        col.set_block(5, 10, 5, BlockId::OakSlab);
+        col.set_block(8, 10, 5, BlockId::Stone);
+        world.chunks.insert((0, 0), col);
+        // Horizontal ray at 0.8 up the cell passes over the slab and hits the stone behind it.
+        let hit = world.raycast(Vec3::new(2.5, 10.8, 5.5), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        assert_eq!(hit.block, (8, 10, 5));
+        // Same ray at 0.3 hits the slab's side.
+        let hit = world.raycast(Vec3::new(2.5, 10.3, 5.5), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        assert_eq!((hit.block, hit.hit_block), ((5, 10, 5), BlockId::OakSlab));
+        assert_eq!(hit.adjacent, (4, 10, 5));
+        // A ray coming down from above hits the slab top at half height; adjacent is above it.
+        let hit = world.raycast(Vec3::new(5.5, 12.0, 5.5), Vec3::new(0.0, -1.0, 0.0)).unwrap();
+        assert_eq!(hit.block, (5, 10, 5));
+        assert_eq!(hit.adjacent, (5, 11, 5));
+    }
+
+    #[test]
+    fn slab_mesh_has_flagged_vertices_and_visible_top() {
+        let mut world = World::new(std::env::temp_dir().join("rustcraft_test_slab2"));
+        world.chunks.clear();
+        let mut col = ChunkColumn::empty(0, 0);
+        col.set_block(3, 2, 3, BlockId::OakSlab);
+        col.set_block(3, 3, 3, BlockId::Stone); // solid block directly above
+        col.recompute_lighting();
+        world.chunks.insert((0, 0), col);
+        let mesh = world.build_subchunk_mesh(0, 0, 0);
+        let flagged = mesh.opaque_vertices.iter().filter(|v| v.pos_meta[3] & 64 != 0).count();
+        // top (4) + four side faces (16) are flagged; the bottom face is not.
+        assert_eq!(flagged, 20);
+    }
 
     #[test]
     fn greedy_mesh_merges_flat_layer() {

@@ -94,6 +94,14 @@ const fn sword_pat(blade: BlockId) -> [Option<BlockId>; 9] {
     ]
 }
 
+const fn hoe_pat(head: BlockId) -> [Option<BlockId>; 9] {
+    [
+        Some(head), Some(head), None,
+        None, Some(BlockId::Stick), None,
+        None, Some(BlockId::Stick), None,
+    ]
+}
+
 pub const RECIPES: &[Recipe] = &[
     // --- 1..=4: Wood Logs -> Planks (2x2 Hand) ---
     shapeless(&[(BlockId::OakLog, 1)], (BlockId::OakPlanks, 4), false),
@@ -252,20 +260,6 @@ pub const RECIPES: &[Recipe] = &[
     shapeless(&[(BlockId::Paper, 3), (BlockId::OakPlanks, 1)], (BlockId::Book, 1), false),
 
     // --- 43..=54: Ore Refining, Glass, Brick, Charcoal & Food ---
-    shapeless(&[(BlockId::IronOre, 1), (BlockId::Coal, 1)], (BlockId::IronIngot, 1), false),
-    shapeless(&[(BlockId::IronOre, 1), (BlockId::Charcoal, 1)], (BlockId::IronIngot, 1), false),
-    shapeless(&[(BlockId::GoldOre, 1), (BlockId::Coal, 1)], (BlockId::GoldIngot, 1), false),
-    shapeless(&[(BlockId::GoldOre, 1), (BlockId::Charcoal, 1)], (BlockId::GoldIngot, 1), false),
-    shapeless(&[(BlockId::CopperOre, 1), (BlockId::Coal, 1)], (BlockId::CopperIngot, 1), false),
-    shapeless(&[(BlockId::TinOre, 1), (BlockId::Coal, 1)], (BlockId::TinIngot, 1), false),
-    shapeless(&[(BlockId::SilverOre, 1), (BlockId::Coal, 1)], (BlockId::SilverIngot, 1), false),
-    shapeless(&[(BlockId::Sand, 1), (BlockId::Coal, 1)], (BlockId::Glass, 2), false),
-    shapeless(&[(BlockId::Sand, 1), (BlockId::Charcoal, 1)], (BlockId::Glass, 2), false),
-    shapeless(&[(BlockId::Clay, 1), (BlockId::Coal, 1)], (BlockId::BrickItem, 1), false),
-    shapeless(&[(BlockId::Pork, 1), (BlockId::Coal, 1)], (BlockId::CookedPork, 1), false),
-    shapeless(&[(BlockId::Pork, 1), (BlockId::Charcoal, 1)], (BlockId::CookedPork, 1), false),
-    shapeless(&[(BlockId::OakLog, 1), (BlockId::Coal, 1)], (BlockId::Charcoal, 2), false),
-    shapeless(&[(BlockId::BirchLog, 1), (BlockId::Coal, 1)], (BlockId::Charcoal, 2), false),
 
     // --- 57..=62: 3x3 Storage Blocks (Crafting Table) ---
     shaped(3, 3, fill_3x3(BlockId::CopperIngot), false, (BlockId::CopperBlock, 1), true),
@@ -300,10 +294,6 @@ pub const RECIPES: &[Recipe] = &[
     shaped(2, 2, fill_2x2(BlockId::BirchLeaves), false, (BlockId::Wool, 1), false),
     shaped(2, 2, fill_2x2(BlockId::StringItem), false, (BlockId::Wool, 1), false),
     shapeless(&[(BlockId::Paper, 3), (BlockId::Leather, 1)], (BlockId::Book, 1), false),
-    shapeless(&[(BlockId::RawBeef, 1), (BlockId::Coal, 1)], (BlockId::CookedBeef, 1), false),
-    shapeless(&[(BlockId::RawBeef, 1), (BlockId::Charcoal, 1)], (BlockId::CookedBeef, 1), false),
-    shapeless(&[(BlockId::RawMutton, 1), (BlockId::Coal, 1)], (BlockId::CookedMutton, 1), false),
-    shapeless(&[(BlockId::RawMutton, 1), (BlockId::Charcoal, 1)], (BlockId::CookedMutton, 1), false),
     shaped(2, 2, fill_2x2(BlockId::Slimeball), false, (BlockId::MossBlock, 2), false),
     shapeless(&[(BlockId::Pumpkin, 1), (BlockId::Torch, 1)], (BlockId::Glowstone, 1), false),
     shapeless(&[(BlockId::Gravel, 1), (BlockId::Flint, 1)], (BlockId::Clay, 2), false),
@@ -315,6 +305,13 @@ pub const RECIPES: &[Recipe] = &[
         Some(BlockId::OakPlanks), Some(BlockId::OakPlanks), Some(BlockId::OakPlanks),
         None, None, None,
     ], false, (BlockId::Bed, 1), true),
+    // --- Farming, lookout gear. (Smelting/cooking now happens ONLY in a Furnace.) ---
+    shaped(2, 3, hoe_pat(BlockId::OakPlanks), true, (BlockId::WoodHoe, 1), true),
+    shaped(2, 3, hoe_pat(BlockId::Cobblestone), true, (BlockId::StoneHoe, 1), true),
+    shaped(2, 3, hoe_pat(BlockId::IronIngot), true, (BlockId::IronHoe, 1), true),
+    shaped(2, 3, hoe_pat(BlockId::Diamond), true, (BlockId::DiamondHoe, 1), true),
+    shaped(3, 1, [Some(BlockId::Wheat), Some(BlockId::Wheat), Some(BlockId::Wheat), None, None, None, None, None, None], false, (BlockId::Bread, 1), true),
+    shaped(1, 3, [Some(BlockId::Glass), None, None, Some(BlockId::CopperIngot), None, None, Some(BlockId::CopperIngot), None, None], false, (BlockId::Spyglass, 1), true),
 ];
 
 /// Returns `(recipe_index, output_block, output_count)` for the active `side x side` grid.

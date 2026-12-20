@@ -5,7 +5,9 @@
 //! hashes keep generation independent of chunk load order.
 
 use crate::block::BlockId;
-use crate::noise::{hash2i, sample_column_climate, Biome, WORLD_SEED};
+use crate::noise::{hash2i, sample_column_climate, Biome, SEA_LEVEL, WORLD_SEED};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use crate::storage::CHUNK_HEIGHT;
 use crate::world::ChunkColumn;
 
@@ -63,6 +65,211 @@ pub fn generate_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
             }
         }
     }
+
+    generate_towers_in_column(col, cx, cz);
+}
+
+// ============================================================
+// WATCH TOWERS
+// ============================================================
+
+const TOWER_CELL: i32 = 192; // 12 chunks per side.
+const TOWER_CHANCE_PERCENT: u32 = 80;
+const TOWER_SEED: u32 = WORLD_SEED ^ 0x7B3E_91D5;
+/// Deck height above the ground level `b` the tower is anchored to.
+const TOWER_DECK: i32 = 12;
+const TOWER_REACH: i32 = 3; // footprint radius incl. the stone porch/deck overhang.
+
+/// (anchor_x, anchor_z, ground_y) of the tower in a cell, if one is placed there.
+pub type TowerSite = (i32, i32, i32);
+
+fn tower_cache() -> &'static Mutex<HashMap<(i32, i32), Option<TowerSite>>> {
+    static CACHE: OnceLock<Mutex<HashMap<(i32, i32), Option<TowerSite>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn compute_tower_site(cell_x: i32, cell_z: i32) -> Option<TowerSite> {
+    let cell_hash = hash2i(cell_x, cell_z, TOWER_SEED);
+    if cell_hash % 100 >= TOWER_CHANCE_PERCENT {
+        return None;
+    }
+    for attempt in 0..SITE_ATTEMPTS {
+        let h = hash2i(
+            cell_x.wrapping_mul(23).wrapping_add(attempt as i32 * 41),
+            cell_z.wrapping_mul(37).wrapping_sub(attempt as i32 * 19),
+            TOWER_SEED.wrapping_add(0x85EB_CA6Bu32.wrapping_mul(attempt + 1)),
+        );
+        let ax = cell_x * TOWER_CELL + 24 + (h % 144) as i32;
+        let az = cell_z * TOWER_CELL + 24 + ((h >> 10) % 144) as i32;
+        if ax.abs() < 56 && az.abs() < 56 {
+            continue;
+        }
+        let (_, biome) = sample_column_climate(ax, az, WORLD_SEED);
+        if biome == Biome::Ocean {
+            continue;
+        }
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        let mut wet = false;
+        for dz in (-TOWER_REACH..=TOWER_REACH).step_by(3) {
+            for dx in (-TOWER_REACH..=TOWER_REACH).step_by(3) {
+                let (ht, _) = sample_column_climate(ax + dx, az + dz, WORLD_SEED);
+                lo = lo.min(ht);
+                hi = hi.max(ht);
+                wet |= ht <= SEA_LEVEL + 1;
+            }
+        }
+        if wet || hi - lo > 4 || hi + TOWER_DECK + 6 >= CHUNK_HEIGHT as i32 {
+            continue;
+        }
+        return Some((ax, az, hi));
+    }
+    None
+}
+
+/// Cached lookup of the tower site of one cell (safe to call from any thread).
+pub fn tower_site_in_cell(cell_x: i32, cell_z: i32) -> Option<TowerSite> {
+    if let Some(v) = tower_cache().lock().ok().and_then(|c| c.get(&(cell_x, cell_z)).copied()) {
+        return v;
+    }
+    let v = compute_tower_site(cell_x, cell_z);
+    if let Ok(mut c) = tower_cache().lock() {
+        c.insert((cell_x, cell_z), v);
+    }
+    v
+}
+
+/// Nearest known watch tower to (px, pz) for the HUD compass. At most `budget` uncached cells
+/// are computed per call so the main thread never hitches; results fill in over a few frames.
+pub fn nearest_tower(px: i32, pz: i32, mut budget: u32) -> Option<(i32, i32)> {
+    let (ccx, ccz) = (px.div_euclid(TOWER_CELL), pz.div_euclid(TOWER_CELL));
+    let mut best: Option<(i64, (i32, i32))> = None;
+    for cz in ccz - 1..=ccz + 1 {
+        for cx in ccx - 1..=ccx + 1 {
+            let cached = tower_cache().lock().ok().and_then(|c| c.get(&(cx, cz)).copied());
+            let site = match cached {
+                Some(v) => v,
+                None if budget > 0 => {
+                    budget -= 1;
+                    tower_site_in_cell(cx, cz)
+                }
+                None => None,
+            };
+            if let Some((ax, az, _)) = site {
+                let (dx, dz) = ((ax - px) as i64, (az - pz) as i64);
+                let d = dx * dx + dz * dz;
+                if best.map_or(true, |(bd, _)| d < bd) {
+                    best = Some((d, (ax, az)));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn generate_towers_in_column(col: &mut ChunkColumn, cx: i32, cz: i32) {
+    let (bx, bz) = (cx * 16, cz * 16);
+    let r = TOWER_REACH + 1;
+    for cell_z in (bz - r).div_euclid(TOWER_CELL)..=(bz + 15 + r).div_euclid(TOWER_CELL) {
+        for cell_x in (bx - r).div_euclid(TOWER_CELL)..=(bx + 15 + r).div_euclid(TOWER_CELL) {
+            if let Some((ax, az, ground)) = tower_site_in_cell(cell_x, cell_z) {
+                if ax + r >= bx && ax - r <= bx + 15 && az + r >= bz && az - r <= bz + 15 {
+                    build_watch_tower(col, bx, bz, ax, az, ground);
+                }
+            }
+        }
+    }
+}
+
+/// Stone-brick lookout: 3x3 interior, three levels joined by a ladder shaft, glass arrow
+/// slits, a torch-lit interior and an open battlemented deck with a loot chest on top.
+fn build_watch_tower(col: &mut ChunkColumn, bx: i32, bz: i32, ax: i32, az: i32, b: i32) {
+    use BlockId as B;
+    let deck = b + TOWER_DECK;
+    let mut put = |dx: i32, y: i32, dz: i32, block: BlockId| {
+        set_local(col, bx, bz, ax + dx, y, az + dz, block);
+    };
+    let wall_block = |dx: i32, y: i32, dz: i32| -> BlockId {
+        match hash2i(ax + dx + y * 7, az + dz - y * 3, TOWER_SEED) % 8 {
+            0 | 1 => B::Cobblestone,
+            2 => B::MossyCobblestone,
+            _ => B::StoneBricks,
+        }
+    };
+
+    for dz in -TOWER_REACH..=TOWER_REACH {
+        for dx in -TOWER_REACH..=TOWER_REACH {
+            let ring = dx.abs().max(dz.abs());
+            let (ground, _) = sample_column_climate(ax + dx, az + dz, WORLD_SEED);
+            // Foundation / porch up to ground level b.
+            for y in (ground + 1)..=b {
+                put(dx, y, dz, B::Cobblestone);
+            }
+            if ring == 3 {
+                put(dx, b, dz, B::StoneBricks);
+                // Deck overhang with battlements.
+                put(dx, deck, dz, B::StoneBricks);
+                if (dx + dz).rem_euclid(2) == 0 {
+                    put(dx, deck + 1, dz, B::StoneBricks);
+                }
+                continue;
+            }
+            // Ground floor.
+            put(dx, b, dz, if ring == 2 { B::StoneBricks } else { B::OakPlanks });
+            for y in (b + 1)..deck {
+                if ring == 2 {
+                    put(dx, y, dz, wall_block(dx, y, dz));
+                } else {
+                    put(dx, y, dz, B::Air);
+                }
+            }
+            // Deck level.
+            put(dx, deck, dz, if ring == 2 { B::StoneBricks } else { B::OakPlanks });
+            for y in (deck + 1)..=(deck + 3) {
+                if ring < 3 {
+                    put(dx, y, dz, B::Air);
+                }
+            }
+        }
+    }
+
+    // Corner pillars with lanterns.
+    for &(sx, sz) in &[(-3, -3), (3, -3), (-3, 3), (3, 3)] {
+        put(sx, deck + 1, sz, B::StoneBricks);
+        put(sx, deck + 2, sz, B::StoneBricks);
+        put(sx, deck + 3, sz, B::Lantern);
+    }
+
+    // Intermediate floors (planks) at +4 and +8.
+    for &fy in &[b + 4, b + 8] {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                put(dx, fy, dz, B::OakPlanks);
+            }
+        }
+    }
+
+    // Door facing north (-z), two blocks tall, and a ground porch step.
+    put(0, b + 1, -2, B::Air);
+    put(0, b + 2, -2, B::Air);
+
+    // Arrow slits.
+    for &wy in &[b + 6, b + 10] {
+        put(2, wy, 0, B::GlassPane);
+        put(-2, wy, 0, B::GlassPane);
+        put(0, wy, 2, B::GlassPane);
+    }
+
+    // Ladder shaft in the (+1,+1) corner, from the ground up through the deck.
+    for y in (b + 1)..=(deck + 1) {
+        put(1, y, 1, B::Ladder);
+    }
+
+    // Light on every level and loot on the deck.
+    for &ty in &[b + 2, b + 6, b + 10] {
+        put(-1, ty, 1, B::Torch);
+    }
+    put(-1, deck + 1, -1, B::Chest);
+    put(-1, deck + 1, 1, B::Torch);
 }
 
 /// The footprint is deliberately asymmetric: a main room, a short side wing,
@@ -334,4 +541,25 @@ fn set_local(
         local_z as usize,
         block,
     );
+}
+
+#[cfg(test)]
+mod tower_tests {
+    use super::*;
+
+    #[test]
+    fn towers_exist_deterministically_and_compass_finds_one() {
+        let mut found = Vec::new();
+        for cz in -4..4 {
+            for cx in -4..4 {
+                if let Some(site) = tower_site_in_cell(cx, cz) {
+                    assert_eq!(Some(site), tower_site_in_cell(cx, cz));
+                    found.push(site);
+                }
+            }
+        }
+        assert!(found.len() >= 8, "expected several towers in 64 cells, got {}", found.len());
+        let (ax, az, _) = found[0];
+        assert_eq!(nearest_tower(ax, az, 9).map(|p| p), Some((ax, az)));
+    }
 }

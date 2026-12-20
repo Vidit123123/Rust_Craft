@@ -1164,7 +1164,7 @@ fn repair_bed_tile(atlas: &mut [u8]) { draw_bed_tiles(atlas); }
 
 /// First and last atlas tile used by the farming/furnace/tool art below.
 pub const EXTRA_TILE_FIRST: u8 = 223;
-pub const EXTRA_TILE_LAST: u8 = 247;
+pub const EXTRA_TILE_LAST: u8 = 248;
 
 fn px(atlas: &mut [u8], tile: u8, x: usize, y: usize, rgb: [u8; 3]) {
     set_tile_pixel(atlas, tile, x, y, [rgb[0], rgb[1], rgb[2], 255]);
@@ -1471,6 +1471,8 @@ pub fn paint_missing_extra_tiles(atlas: &mut [u8]) -> bool {
             245 => draw_hoe_tile(atlas, tile, [224, 226, 230], [160, 162, 170]),
             246 => draw_hoe_tile(atlas, tile, [96, 232, 240], [52, 168, 184]),
             247 => draw_spyglass_tile(atlas, tile),
+            // Slab block texture: a FULL plank tile (the mesher uses its lower half on the sides).
+            248 => draw_planks_tile(atlas, tile, [182, 142, 88], [122, 90, 50], false),
             _ => continue,
         }
         changed = true;
@@ -1570,6 +1572,13 @@ pub fn ensure_atlas_png() -> Vec<u8> {
     if paint_missing_extra_tiles(&mut pixels) {
         let _ = write_rgba_png(Path::new(ATLAS_PATH), ATLAS_SIZE as u32, ATLAS_SIZE as u32, &pixels);
     }
+    // One PNG per block/item: exported on first run, and any edited file replaces its tile
+    // (in memory only; atlas.png itself is not rewritten).
+    let dir = Path::new(crate::texpack::BLOCKS_DIR);
+    if !dir.exists() {
+        let _ = crate::texpack::export_all(&pixels, dir);
+    }
+    crate::texpack::apply_overrides(&mut pixels, dir);
     pixels
 }
 

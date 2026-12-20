@@ -161,6 +161,18 @@ pub enum Face {
 }
 
 impl BlockId {
+    /// Everything the creative inventory offers: every real block/item except air, water, the
+    /// bedrock floor and the internal states (lit furnace, crop growth stages, farmland).
+    pub fn creative_items() -> Vec<BlockId> {
+        (1..=255u8)
+            .map(Self::from_u8)
+            .filter(|b| {
+                !matches!(b, Self::Air | Self::Water | Self::Bedrock | Self::LitFurnace | Self::Farmland)
+                    && !b.is_crop()
+            })
+            .collect()
+    }
+
     #[inline]
     pub fn from_u8(val: u8) -> Self {
         match val {
@@ -330,13 +342,11 @@ impl BlockId {
     }
 
     #[inline]
-    #[allow(dead_code)]
     pub fn crop_is_ripe(self) -> bool {
         self.crop_stage() == Some(3)
     }
 
     /// The same crop one growth stage later (None when ripe or not a crop).
-    #[allow(dead_code)]
     pub fn crop_next(self) -> Option<BlockId> {
         match self.crop_stage() {
             Some(s) if s < 3 => Some(Self::from_u8(self as u8 + 1)),
@@ -345,7 +355,6 @@ impl BlockId {
     }
 
     /// The crop block planted by using this item on farmland.
-    #[allow(dead_code)]
     pub fn planted_crop(self) -> Option<BlockId> {
         match self {
             Self::WheatSeeds => Some(Self::WheatCrop0),
@@ -355,27 +364,35 @@ impl BlockId {
         }
     }
 
+    /// Bottom-half slab: drawn, targeted and collided as a 0.5-block-high box.
     #[inline]
-    #[allow(dead_code)]
+    pub fn is_slab(self) -> bool {
+        self == Self::OakSlab
+    }
+
+    /// Height of the collision/selection box inside the block's cell.
+    #[inline]
+    pub fn box_height(self) -> f32 {
+        if self.is_slab() { 0.5 } else { 1.0 }
+    }
+
+    #[inline]
     pub fn is_hoe(self) -> bool {
         matches!(self, Self::WoodHoe | Self::StoneHoe | Self::IronHoe | Self::DiamondHoe)
     }
 
     #[inline]
-    #[allow(dead_code)]
     pub fn is_climbable(self) -> bool {
         self == Self::Ladder
     }
 
     #[inline]
-    #[allow(dead_code)]
     pub fn is_furnace(self) -> bool {
         matches!(self, Self::Furnace | Self::LitFurnace)
     }
 
     /// Blocks a hoe can turn into farmland.
     #[inline]
-    #[allow(dead_code)]
     pub fn is_tillable(self) -> bool {
         matches!(self, Self::Grass | Self::Dirt | Self::Podzol)
     }
@@ -396,6 +413,7 @@ impl BlockId {
                 | Self::Torch
                 | Self::Ladder
                 | Self::OakFence
+                | Self::OakSlab
         ) && !self.is_crop()
     }
 
@@ -626,7 +644,6 @@ impl BlockId {
 
     /// Everything collected when this block is broken. Crops give extra yield when ripe;
     /// every other block gives its single `drops()` item. `roll` is any random u32.
-    #[allow(dead_code)]
     pub fn harvest(self, roll: u32) -> Vec<(BlockId, u16)> {
         let ripe = self.crop_is_ripe();
         match self {
@@ -749,7 +766,8 @@ impl BlockId {
                 Face::Bottom => 2,
                 _ => 2,
             },
-            Self::OakSlab => 57,
+            // Full plank tile: the mesher crops side faces to the lower half itself.
+            Self::OakSlab => 248,
             Self::OakStairs => 58,
             Self::BirchPlanks => 59,
             Self::BirchLeaves => 60,
@@ -881,6 +899,7 @@ impl BlockId {
             Self::Cactus => 24,
             Self::CraftingTable => 27,
             Self::Bookshelf => 71,
+            Self::OakSlab => 57, // half-slab inventory icon
             Self::Furnace | Self::LitFurnace => 74,
             Self::Bed => 124,
             b if b.is_crop() => b.tile_for_face(Face::South),
@@ -1067,6 +1086,15 @@ pub struct ChunkVertex {
 }
 
 impl ChunkVertex {
+    /// Flags the vertex as part of a half-height slab (shader lowers top vertices by 0.5).
+    #[inline]
+    pub fn with_slab_if(mut self, slab: bool) -> Self {
+        if slab {
+            self.pos_meta[3] |= 64;
+        }
+        self
+    }
+
     #[inline]
     pub fn new(
         x: u8,
@@ -1097,4 +1125,24 @@ pub struct UiVertex {
     pub pos: [f32; 2],
     pub uv: [f32; 2],
     pub color: [u8; 4],
+}
+
+#[cfg(test)]
+mod creative_tests {
+    use super::*;
+
+    #[test]
+    fn creative_palette_is_complete_and_clean() {
+        let items = BlockId::creative_items();
+        assert!(items.len() > 100, "only {} items", items.len());
+        for b in [BlockId::Stone, BlockId::Diamond, BlockId::Chest, BlockId::DiamondPickaxe, BlockId::Bed, BlockId::Furnace, BlockId::Glowstone] {
+            assert!(items.contains(&b), "{b:?} missing");
+        }
+        for b in [BlockId::Air, BlockId::Water, BlockId::Bedrock, BlockId::LitFurnace, BlockId::WheatCrop0, BlockId::WheatCrop3, BlockId::Farmland] {
+            assert!(!items.contains(&b), "{b:?} should not be offered");
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert!(items.iter().all(|b| seen.insert(*b as u8)), "duplicate entries");
+        assert!(items.iter().all(|b| !b.name().is_empty()));
+    }
 }

@@ -4,6 +4,7 @@ use crate::block::BlockId;
 
 pub const AFTER_BREAK_DELAY: f32 = 0.25;
 pub const FULL_INVENTORY_DELAY: f32 = 0.6;
+pub const CREATIVE_BREAK_DELAY: f32 = 0.15;
 
 pub type Target = ((i32, i32, i32), BlockId);
 
@@ -12,6 +13,8 @@ pub struct Miner {
     pub target: Option<Target>,
     pub progress: f32,
     pub cooldown: f32,
+    /// Creative mode: breakable blocks pop instantly (with a short repeat delay).
+    pub instant: bool,
 }
 
 impl Miner {
@@ -47,6 +50,11 @@ impl Miner {
             self.reset();
             return None;
         };
+        if self.instant {
+            self.reset();
+            self.cooldown = CREATIVE_BREAK_DELAY;
+            return Some(aim);
+        }
         if self.target != Some(aim) {
             self.target = Some(aim);
             self.progress = 0.0;
@@ -91,6 +99,22 @@ mod tests {
         let mut m = Miner::default();
         assert!(run(&mut m, BlockId::Dirt.break_time() + 0.1, Some((P, BlockId::Dirt))).is_some());
         assert!(BlockId::Dirt.break_time() < BlockId::Stone.break_time());
+    }
+
+    #[test]
+    fn creative_breaks_instantly_but_still_pauses_between_blocks() {
+        let mut m = Miner { instant: true, ..Default::default() };
+        let aim = Some((P, BlockId::Stone));
+        assert!(m.update(1.0 / 60.0, true, aim, true, 1.0).is_some(), "first frame breaks it");
+        assert!(m.update(1.0 / 60.0, true, aim, true, 1.0).is_none(), "short repeat delay");
+        let mut t = 0.0;
+        let mut broke = false;
+        while t < 0.3 {
+            broke |= m.update(1.0 / 60.0, true, aim, true, 1.0).is_some();
+            t += 1.0 / 60.0;
+        }
+        assert!(broke, "keeps breaking while held");
+        assert!(m.update(1.0 / 60.0, true, Some((P, BlockId::Bedrock)), true, 1.0).is_none(), "bedrock stays unbreakable");
     }
 
     #[test]
