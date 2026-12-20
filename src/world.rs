@@ -6,7 +6,7 @@ use std::thread;
 use glam::Vec3;
 
 use crate::block::{BlockId, ChunkVertex, Face};
-use crate::noise::{Biome, SEA_LEVEL, WORLD_SEED, hash2i, noise3, sample_column_climate};
+use crate::noise::{Biome, SEA_LEVEL, WORLD_SEED, hash2i, noise2, noise3, sample_column_climate};
 use crate::storage::{CHUNK_HEIGHT, CHUNK_VOXELS, CHUNK_WIDTH, WorldStorage};
 
 pub const CHUNK_SIZE: i32 = 16;
