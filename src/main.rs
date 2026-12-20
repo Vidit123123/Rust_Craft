@@ -18,6 +18,7 @@ mod mobs;
 mod noise;
 mod player;
 mod png;
+mod seasons;
 mod storage;
 mod structures;
 mod texpack;
@@ -454,6 +455,7 @@ struct RustCraft {
     time_of_day: f32, // 0.0..1.0 (0.25 = noon, 0.75 = midnight)
     day_cycle_enabled: bool,
     elapsed_time: f32,
+    seasons: seasons::SeasonCycle,
 
     last_frame: Instant,
     fps_smooth: f32,
@@ -825,6 +827,7 @@ impl RustCraft {
             time_of_day: 0.22,
             day_cycle_enabled: true,
             elapsed_time: 0.0,
+            seasons: seasons::SeasonCycle::default(),
             last_frame: Instant::now(),
             fps_smooth: 60.0,
             frame_ms_smooth: 16.6,
@@ -1618,9 +1621,11 @@ impl RustCraft {
         let sun_dir = vec3(angle.cos(), angle.sin(), 0.28).normalize();
         let elevation = sun_dir.y;
 
-        let day_sky = vec3(0.50, 0.77, 0.96);
-        let sunset_sky = vec3(0.86, 0.48, 0.30);
-        let night_sky = vec3(0.05, 0.07, 0.14);
+        let season_tint = self.seasons.sky_tint();
+        let weather_tint = self.seasons.weather_tint();
+        let day_sky = vec3(0.50, 0.77, 0.96) * season_tint * weather_tint;
+        let sunset_sky = vec3(0.86, 0.48, 0.30) * season_tint * weather_tint;
+        let night_sky = vec3(0.05, 0.07, 0.14) * weather_tint;
 
         let sky_rgb = if elevation >= 0.18 {
             let t = ((elevation - 0.18) / 0.35).clamp(0.0, 1.0);
@@ -1707,6 +1712,7 @@ impl EventHandler for RustCraft {
         let dt = raw_dt.clamp(0.0005, 0.05);
 
         self.elapsed_time += dt;
+        self.seasons.tick(dt);
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
         self.quake = (self.quake - dt * 0.9).max(0.0);
         self.impact_flash = (self.impact_flash - dt * 1.6).max(0.0);
@@ -1748,7 +1754,7 @@ impl EventHandler for RustCraft {
             self.furnace_sync = 0.0;
             self.sync_furnace_blocks();
         }
-        self.farm.tick(dt, &mut self.world, self.player.position);
+        self.farm.tick(dt * self.seasons.crop_growth_multiplier(), &mut self.world, self.player.position);
         self.tower_timer -= dt;
         if self.tower_timer <= 0.0 {
             self.tower_timer = 0.5;
